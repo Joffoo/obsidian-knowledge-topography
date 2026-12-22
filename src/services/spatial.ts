@@ -10,6 +10,24 @@ export class SpatialComputer {
 			throw new Error("笔记数量不足（至少需要 3 篇有效笔记）以计算知识地貌。");
 		}
 
+		const expectedDim = cachedList[0]?.vector?.length ?? 0;
+		if (expectedDim <= 0) {
+			throw new Error("缓存中存在空向量，请清空缓存后重新生成。");
+		}
+		for (const item of cachedList) {
+			const actualDim = Array.isArray(item.vector) ? item.vector.length : 0;
+			if (actualDim !== expectedDim) {
+				throw new Error(
+					`检测到混合向量维度（${expectedDim} 与 ${actualDim}），请清空缓存后重新生成。`
+				);
+			}
+			for (let d = 0; d < actualDim; d++) {
+				if (!Number.isFinite(item.vector[d])) {
+					throw new Error(`检测到无效向量数值（${item.path}），请清空缓存后重新生成。`);
+				}
+			}
+		}
+
 		const vectors = cachedList.map((c) => c.vector);
 
 		// 1. Adaptive UMAP 2D projection
@@ -22,6 +40,12 @@ export class SpatialComputer {
 		});
 
 		const raw2d = umap.fit(vectors);
+
+		for (const [x, y] of raw2d) {
+			if (!Number.isFinite(x) || !Number.isFinite(y)) {
+				throw new Error("空间降维产生了无效坐标，请清空缓存后重新生成。");
+			}
+		}
 
 		// 2. Normalize 2D points to [0, 1] domain
 		let minRawX = Infinity,

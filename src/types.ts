@@ -60,6 +60,13 @@ export interface CachedEmbedding {
 	vector: number[];
 }
 
+export interface EmbeddingCacheStore {
+	version: 2;
+	profileKey: string | null;
+	dimension: number | null;
+	entries: Record<string, CachedEmbedding>;
+}
+
 export interface Point2D {
 	path: string;
 	title: string;

@@ -87,6 +87,7 @@ export const STRINGS = {
 		cache_desc: (n: number) => `已保存 ${n} 篇计算结果，改动时省时省力。`,
 		clear_btn: "清空缓存",
 		clear_notice: "已清空所有缓存，下次将完整重新计算。",
+		notice_cache_auto_reset: "检测到向量模型变更或缓存维度异常，已自动重置缓存并全量重新测绘。",
 
 		// View & Commands
 		ribbon_tooltip: "打开地图",
@@ -116,6 +117,7 @@ export const STRINGS = {
 		search_searching: "正在理解并寻山...",
 		search_no_results: "未探寻到相关知识山峰",
 		search_not_built: "请先生成地貌图后再搜索",
+		search_cache_mismatch: "当前向量模型与地图缓存不一致，请先重新测绘地图后再搜索。",
 		cmd_search: "在知识地貌中搜索",
 		search_match: "匹配度",
 
@@ -212,6 +214,7 @@ export const STRINGS = {
 		cache_desc: (n: number) => `${n} notes cached. Skips re-computation.`,
 		clear_btn: "Clear Cache",
 		clear_notice: "Cleared all cache. Will re-analyze on next build.",
+		notice_cache_auto_reset: "Embedding model change or cache mismatch detected; resetting cache for a clean rebuild.",
 
 		// View & Commands
 		ribbon_tooltip: "Open Map",
@@ -241,6 +244,7 @@ export const STRINGS = {
 		search_searching: "Searching terrain...",
 		search_no_results: "No relevant summits found",
 		search_not_built: "Please build map first",
+		search_cache_mismatch: "Current embedding model does not match cached map vectors. Please rebuild the map before searching.",
 		cmd_search: "Search in Knowledge Topography",
 		search_match: "Match",
 

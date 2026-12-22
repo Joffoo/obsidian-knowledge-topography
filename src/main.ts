@@ -2,7 +2,7 @@ import { Plugin, Notice, TFile } from "obsidian";
 import { DEFAULT_SETTINGS, KnowledgeMapSettings, MapData, NoteItem, Point2D, SemanticSearchResultItem, VaultLinkItem } from "./types";
 import { KnowledgeMapSettingTab } from "./settings";
 import { KnowledgeMapView, KNOWLEDGE_MAP_VIEW_TYPE } from "./views/KnowledgeMapView";
-import { EmbeddingCacheManager } from "./services/cache";
+import { EmbeddingCacheManager, buildEmbeddingProfileKey, isValidEmbeddingVector } from "./services/cache";
 import { VaultIndexer, resolveNoteTimestamp } from "./services/indexer";
 import { EmbeddingService } from "./services/embedding";
 import { LLMSynthesizer, ClusterSample, SynthesizeResult } from "./services/llm";
@@ -214,6 +214,11 @@ export default class KnowledgeMapPlugin extends Plugin {
 			throw new Error(t(this.settings.locale).search_not_built);
 		}
 
+		const profileKey = buildEmbeddingProfileKey(this.settings);
+		if (this.cacheManager.size() > 0 && this.cacheManager.getProfileKey() !== profileKey) {
+			throw new Error(t(this.settings.locale).search_cache_mismatch);
+		}
+
 		const queryVector = await this.embeddingService.computeQueryEmbedding(query);
 		if (!queryVector || queryVector.length === 0) {
 			throw new Error("未能生成搜索向量。");
@@ -234,11 +239,18 @@ export default class KnowledgeMapPlugin extends Plugin {
 		}
 
 		const scoredItems: SemanticSearchResultItem[] = [];
+		let comparedCount = 0;
+		let mismatchCount = 0;
 
 		for (const cached of allCached) {
 			if (!cached.vector || cached.vector.length === 0) continue;
 			const pt = pointMap.get(cached.path);
 			if (!pt) continue;
+			if (cached.vector.length !== queryVector.length) {
+				mismatchCount++;
+				continue;
+			}
+			comparedCount++;
 
 			const sim = this.cosineSimilarity(queryVector, cached.vector);
 			scoredItems.push({
@@ -252,6 +264,10 @@ export default class KnowledgeMapPlugin extends Plugin {
 				clusterId: pt.clusterId,
 				clusterDomain: clusterMap.get(pt.clusterId) || "未命名山峰",
 			});
+		}
+
+		if (mismatchCount > 0 || (pointMap.size > 0 && comparedCount === 0)) {
+			throw new Error(t(this.settings.locale).search_cache_mismatch);
 		}
 
 		scoredItems.sort((a, b) => b.similarity - a.similarity);
@@ -483,10 +499,19 @@ export default class KnowledgeMapPlugin extends Plugin {
 				return;
 			}
 
+			const profileKey = buildEmbeddingProfileKey(this.settings);
+			const profileCheck = this.cacheManager.ensureProfile(profileKey);
+			if (profileCheck.reset && profileCheck.previousCount > 0) {
+				new Notice(i18n.notice_cache_auto_reset, 6000);
+			}
+			const vaultPaths = new Set(this.app.vault.getMarkdownFiles().map((f) => f.path));
+			const prunedCount = this.cacheManager.pruneMissingPaths(vaultPaths);
+			let cacheDirty = profileCheck.reset || prunedCount > 0;
+
 			// Step 2: Identify missing embeddings (Incremental Cache)
 			const notesToCompute: NoteItem[] = [];
 			for (const note of notes) {
-				if (!this.cacheManager.hasValid(note.path, note.mtime)) {
+				if (!this.cacheManager.hasValid(note.path, note.mtime, profileKey)) {
 					notesToCompute.push(note);
 				}
 			}
@@ -503,8 +528,54 @@ export default class KnowledgeMapPlugin extends Plugin {
 					}
 				);
 
+				let batchDim: number | null = null;
+				const validComputed = new Map<string, number[]>();
 				for (const [path, vec] of computedMap.entries()) {
-					const targetNote = notes.find((n) => n.path === path);
+					if (!isValidEmbeddingVector(vec)) {
+						throw new Error(`模型返回了无效向量（${path}），请检查嵌入配置。`);
+					}
+					if (batchDim === null) {
+						batchDim = vec.length;
+					} else if (vec.length !== batchDim) {
+						throw new Error(
+							`单次计算返回了混合向量维度（${batchDim} 与 ${vec.length}），请检查嵌入配置。`
+						);
+					}
+					validComputed.set(path, vec);
+				}
+
+				const existingDim = this.cacheManager.getDimension();
+				if (batchDim !== null && existingDim !== null && batchDim !== existingDim) {
+					this.cacheManager.resetForProfile(profileKey);
+					new Notice(i18n.notice_cache_auto_reset, 6000);
+					const remainingNotes = notes.filter((n) => !validComputed.has(n.path));
+					if (remainingNotes.length > 0) {
+						const remainingMap = await this.embeddingService.computeEmbeddings(
+							remainingNotes,
+							(curr, total, msg) => {
+								if (view) view.showProgress(msg, curr, total, "阶段 2/4 · 向量提取与本地推理");
+								if (this.statusBarItem) {
+									this.statusBarItem.setText(`🗺️ 知识地图: 向量计算 (${curr}/${total})`);
+								}
+							}
+						);
+						for (const [path, vec] of remainingMap.entries()) {
+							if (!isValidEmbeddingVector(vec)) {
+								throw new Error(`模型返回了无效向量（${path}），请检查嵌入配置。`);
+							}
+							if (vec.length !== batchDim) {
+								throw new Error(
+									`重算返回了混合向量维度（${batchDim} 与 ${vec.length}），请检查嵌入配置。`
+								);
+							}
+							validComputed.set(path, vec);
+						}
+					}
+				}
+
+				const noteByPath = new Map(notes.map((n) => [n.path, n]));
+				for (const [path, vec] of validComputed.entries()) {
+					const targetNote = noteByPath.get(path);
 					if (targetNote) {
 						this.cacheManager.set(path, {
 							path,
@@ -516,6 +587,10 @@ export default class KnowledgeMapPlugin extends Plugin {
 						});
 					}
 				}
+				cacheDirty = true;
+			}
+
+			if (cacheDirty) {
 				await this.cacheManager.save();
 			}
 
