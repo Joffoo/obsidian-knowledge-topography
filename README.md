@@ -19,23 +19,48 @@
 
 ## 🇨🇳 中文说明
 
-**Knowledge Topography (知识地貌)** 是一款专为 Obsidian 打造的语义等高线地形图插件。它通过高维文本嵌入向量（Embeddings）、UMAP 降维流形学习以及二维高斯核密度估计（2D Gaussian KDE），将你的个人笔记库渲染为层叠起伏的 **80 层等高线地貌全景图** —— 直观揭示思维的语义聚集、知识山峦（Peaks）与概念峡谷。
+**Knowledge Topography (知识地貌)** 是一款专为 Obsidian 打造的语义等高线地形图插件。它通过高维文本嵌入向量（Embeddings）、UMAP 降维流形学习以及二维高斯核密度估计（2D Gaussian KDE），将你的个人笔记库渲染为层叠起伏的 **80 层等高线地貌全景图**，并支持 **2D ⇄ 3D 立体地形视图**无缝切换——直观揭示思维的语义聚集、知识山峦（Peaks）与概念峡谷。
+
+### 📸 实景预览
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/preview-3d-shanshui.png" alt="宋代青绿山水 3D 立体视图" width="100%">
+      <br><sub><b>宋代青绿山水 · 3D 立体地形视图</b></sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/preview-3d-blueprint.png" alt="普鲁士工程蓝图 3D 立体视图" width="100%">
+      <br><sub><b>普鲁士工程蓝图 · 深色 3D 地形视角</b></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/preview-search-hud.png" alt="语义寻山与右侧可拖拽详情卡" width="100%">
+      <br><sub><b>语义寻山 · <code>#1–#N</code> 徽标与右侧可拖拽详情卡</b></sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/preview-hover-links.png" alt="统一悬停预览卡与双链方向弧线" width="100%">
+      <br><sub><b>统一悬停预览卡 · 蓝出链 / 绿反链 / 金互链弧线</b></sub>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/preview-theme-menu.png" alt="定制毛玻璃主题切换菜单" width="84%">
+  <br><sub><b>定制毛玻璃主题菜单</b>：7 套内置主题均附带三色色卡、中英文副标与键盘导航</sub>
+</p>
 
 ### ✨ 核心特性
 
 - 🏔️ **80 层微地形等高线**：平滑细腻的高阶等高线算法，将抽象的笔记密度转化为生动的地理海拔与连绵山脉。
-- ⏳ **时光演变与地质造山回放 (Timeline Slider)**：屏幕顶部常驻悬浮「时光演变」灵动岛控制器，支持拖动时间轴或一键播放知识库造山运动。笔记散点与等高线隆起逐篇精准同步涌现，支持通过 YAML 前置属性自定义时间字段或完全自动遵循文件创建时间。
-- 🎯 **随选聚焦雷达探针与双向链接雷达 (Radar Probe & Wikilinks HUD)**：当你在 Obsidian 中切换正在编辑的笔记时，地貌地图自动自适应平移聚焦至目标坐标，点亮雷达光斑；底部浮现毛玻璃 HUD 卡片，同时展示相似度最高的 **Top-3 语义相关笔记**与当前笔记关联的**双向链接**（标注 `↗ 出链`、`↙ 反链`、`⇄ 互链`），点击即可直接打开。
-- 🔍 **语义寻山 (Semantic Topographic Search)**：左上角悬浮搜索胶囊支持自然语言检索整个知识库，生成 **Top-8 语义匹配结果卡片**（含匹配度百分比与所属山脉）并在地貌上高亮光斑聚焦；单击定位山头、双击直达原文。
-- 🕸️ **双链网络连线与图例/时间轴联动 (Wikilinks Network Overlay)**：一键在地形图上叠加精细的双链引用网络（`切换双链网络连线`）；支持与**底部目录图例筛选**（单击隐藏/显示目录、双击隔离单目录）及**时光演变滑块**实时取交集联动，只保留两端均可见节点之间的真实连线，画面干净无悬空线。
-- 🧭 **自由漫游与全貌回归 (Free Navigation & Reset)**：全面解锁地图自由平移浏览（Pan），并通过右上角风格胶囊内置的微型回归按钮 `⟲` 或在空白画布**双击鼠标**瞬间平滑回归完整地貌全景。
-- 🏷️ **自适应山峰识别与流式 AI 领域命名 (Streaming AI Summit Naming)**：
-  - 采用自适应带宽核密度与局部非极大值抑制（NMS）自动锚定知识高地，通过大语言模型（OpenAI 兼容接口、DeepSeek、本地 Ollama、`127.0.0.1` 等）自动提炼各山峰主题领域；
-  - **流式 SSE + 双阶段看门狗**：采用流式传输拆解“首包建连超时（15s）”与“流空闲超时（30s）”，原生兼容推理/思考模型（支持 `reasoning_content` 与 `<think>` 剥离），进度面板实时展示连接、思考与输出字数，支持一键取消，并在遇到跨域限制（CORS）时自动兼容回退；
-  - **透明降级与通用兜底**：若配置的大模型失败会弹出明确告警而非静默掩盖；未配置模型或回退时采用跨山峰 TF-IDF 与语义末级提取的通用本地命名，不依赖任何特定标签命名规则；
-  - **独立刷新山峰命名**：命令面板新增 **`仅重新命名山峰`** 命令，可直接复用现有地貌聚类重新调用大模型命名，无需重扫笔记或重算 UMAP。
-- 🌐 **双语界面原生支持 (i18n)**：设置后台与视图均提供原生的 **简体中文** 与 **English** 双语支持，并支持自动跟随 Obsidian 客户端语言。
-- 🎨 **7 款手工定制的美学主题**：
+- 🧊 **2D ⇄ 3D 立体地形视图 (Interactive 3D Terrain)**：一键从平面等高线平滑隆起为 WebGL 立体山脉；彻底隐藏 3D 坐标墙、刻度与网格，呈现纯净的艺术浮雕。支持自由旋转倾仰（带安全俯仰限位防翻底）、平移、缩放与鸟瞰复位，切回 2D 时平滑压平并自动释放 WebGL 资源。
+- 🪟 **2D / 3D 统一悬停预览卡与双链方向弧线**：鼠标悬停任意节点时，在 2D 与 3D 视图中均弹出完全一致的毛玻璃预览卡（标题、目录色点、所属山峰、双链数及搜索匹配度），并投射弯曲的双链弧线（**蓝色** = 出链、**绿色** = 反链、**金色** = 互链）。
+- 🔍 **语义寻山与统一排名徽标 (Semantic Search & `#1`–`#N` Badges)**：左上角悬浮搜索胶囊支持自然语言检索全库，输出匹配度与所属山脉，并在 2D 与 3D 地图上通过统一的投影徽标 **`#1`–`#N`** 同步标注（单击定位、双击打开笔记）。
+- 🎯 **防遮挡左右布局与可拖拽详情卡 (Draggable Radar HUD)**：搜索列表固定在左侧，节点详情卡（Radar HUD）默认停靠于右上工具栏下方，彻底避免面板遮挡；按住标题栏六点把手即可在视口内自由拖拽让位，窄屏下双向自动折叠避让。卡片同时展示相似度最高的 **Top-3 语义近邻**与关联**双向链接**（标注 `↗ 出链`、`↙ 反链`、`⇄ 互链`），点击条目即可打开对应笔记。
+- ⏳ **时光演变与地质造山回放 (Timeline Slider)**：屏幕顶部常驻可折叠的「时光演变」灵动岛控制器，支持拖动时间轴或一键播放知识库造山运动。笔记散点、等高线（及 3D 地形）与双链连线实时同步涌现，支持 YAML 前置属性自定义时间字段。
+- 🕸️ **双链网络连线与图例/时间轴联动**：一键叠加双链引用网络（`切换双链网络连线`），实时与**底部目录筛选栏**（单击显隐、双击隔离单目录）及**时光演变滑块**取交集，只保留两端均可见节点之间的连线。
+- 🎨 **定制毛玻璃主题切换菜单（7 套手工美学主题）**：内置圆角毛玻璃下拉面板，提供三色色卡预览、当前选中勾标、完整键盘导航（`↑` / `↓` / `Home` / `End` / `Enter` / `Esc`）与偏好持久化：
   - **宋代青绿山水 (Shanshui)**：文人界画设色、矿物石青石绿渐变与朱砂印章山标。
   - **普鲁士工程蓝图 (Blueprint)**：坐标网格底纹、工程图纸准心与严谨测量质感。
   - **深空韦伯星云 (Stellar)**：深邃宇宙星图感、恒星光芒标记。
@@ -43,12 +68,29 @@
   - **和纸苔藓若竹 (Matcha & Bamboo)**：枯山水苔庭意境、禅意圆环与自然呼吸感。
   - **文艺复兴手稿 (Da Vinci)**：达芬奇羊皮纸复古棕褐手稿风。
   - **现代极夜深蓝 (Contemporary)**：合成雷达暗色系与现代数字化界面。
-- ⚡ **灵活的双模向量引擎**：
-  - **在线接口 (OpenAI 兼容 API)**：无缝直连本地 Ollama（如 `http://localhost:11434/v1`）、硅基流动（SiliconFlow）、DeepSeek 或 OpenAI。
-  - **本地模型 (完全离线推理)**：支持本地直接加载 ONNX 嵌入模型（如 `bge-m3`、`jina-embeddings-v2`），全程无断网隐忧。
-- 🔌 **智能连通性诊断**：设置面板为向量接口与山峰命名接口均内置了“测试连接”功能；山峰命名测试支持流式首包探测，直接反馈实际路由模型名、首包耗时（TTFB）与思考模型识别状态。
-- 🌐 **独立交互式 HTML 导出**：可导出为完全自包含的交互式网页，支持脱离 Obsidian 在任意浏览器中独立浏览、平移、缩放与查看笔记卡片。
-- 🔒 **严格隐私与零外部遥测**：计算全在本地或你指定的 API 服务完成，无任何用户行为跟踪、遥测或第三方云端依赖。
+- 🏷️ **自适应山峰识别与流式 AI 领域命名 (Streaming AI Summit Naming)**：
+  - 采用自适应带宽核密度与局部非极大值抑制（NMS）锚定知识高地，支持 OpenAI 兼容接口、DeepSeek、本地 Ollama（`127.0.0.1`）等；
+  - **流式 SSE + 双阶段看门狗**：拆解首包建连超时（15s）与流空闲超时（30s），原生兼容推理/思考模型（支持 `reasoning_content` 与 `<think>` 剥离），支持一键取消及 CORS 自动回退；
+  - **透明降级与独立刷新**：大模型失败时给出明确告警，兜底采用跨山峰 TF-IDF 本地命名；命令面板提供 **`仅重新命名山峰`**，无需重算 UMAP。
+- ⚡ **灵活的双模向量引擎**：支持 **OpenAI 兼容在线接口**（Ollama、SiliconFlow、DeepSeek、OpenAI）与 **本地离线 ONNX 模型**（如 `bge-m3`、`jina-embeddings-v2`），并内置连通性与 TTFB 流式探测诊断。
+- 🌐 **双语原生支持 (i18n) & 独立 HTML 导出**：设置与视图支持**简体中文** / **English** 切换与自动跟随；可导出完全自包含的交互式网页，脱离 Obsidian 亦可在任意浏览器探索。
+- 🔒 **严格隐私与零外部遥测**：计算全在本地或你指定的 API 服务完成，无任何行为跟踪、遥测或第三方云端依赖。
+
+### 🖱️ 交互操作速查
+
+| 场景 / 元素 | 操作方式 | 效果说明 |
+| :--- | :--- | :--- |
+| **2D 空白画布** | 左键拖拽 / 滚轮 / 双击空白处 | 平移视角 / 缩放 / 回归全貌（亦可点击右上角 `⟲`） |
+| **3D 立体地形** | 左键拖拽 | 旋转与倾仰视角（带安全俯仰限位，防翻底） |
+| **3D 立体地形** | 右键拖拽 或 `Shift + 左键拖拽` | 水平平移地形观察中心 |
+| **3D 立体地形** | 鼠标滚轮 / 双击空白处或点 `⟲` | 平滑缩放视距 / 丝滑回归默认鸟瞰视角 |
+| **普通笔记散点（2D/3D）** | 悬停 / **单击** | 弹出统一预览卡与双链弧线 / 直接在 Obsidian 打开笔记（3D 内置防误触阈值） |
+| **山峰铭牌（2D/3D）** | **单击** | 平滑缩放或飞向聚焦至该知识山脉 |
+| **搜索结果列表** | **单击** / **双击** | 定位并刷新右侧详情卡 / 直接打开对应笔记 |
+| **地图 `#1`–`#N` 排名徽标** | 悬停 / **单击** / **双击** | 预览卡片与弧线 / 定位同步列表与详情卡 / 直接打开笔记 |
+| **右侧详情卡（Radar HUD）** | 拖拽标题栏六点把手 / 点击列表项 | 视口内自由移动让位 / 直接打开近邻或双链笔记 |
+| **底部目录筛选栏** | **单击** / **双击** | 切换该目录显隐 / 单独隔离该目录（再双击恢复全部） |
+| **主题切换下拉菜单** | `↑` / `↓` / `Enter` / `Esc` | 键盘快速浏览并切换 7 套主题，自动保存偏好 |
 
 ### 🚀 安装方式
 
@@ -95,36 +137,68 @@
 
 ## 🌐 English Documentation
 
-**Knowledge Topography** transforms your Obsidian vault into an interactive semantic landscape. Using high-dimensional embeddings, UMAP dimensionality reduction, and 2D Gaussian Kernel Density Estimation (KDE), it renders your notes as an **80-level topographic contour map** — revealing conceptual mountain ranges, thematic peaks, and hidden valleys of thought.
+**Knowledge Topography** transforms your Obsidian vault into an interactive semantic landscape. Using high-dimensional embeddings, UMAP dimensionality reduction, and 2D Gaussian Kernel Density Estimation (KDE), it renders your notes as an **80-level topographic contour map** with a seamless **2D ⇄ 3D terrain view** — revealing conceptual mountain ranges, thematic peaks, and hidden valleys of thought.
+
+### 📸 Screenshots
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/preview-3d-shanshui.png" alt="Shanshui 3D terrain view" width="100%">
+      <br><sub><b>Shanshui · 3D Oblique Terrain View</b></sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/preview-3d-blueprint.png" alt="Blueprint dark 3D terrain view" width="100%">
+      <br><sub><b>Blueprint · Dark 3D Terrain Perspective</b></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/preview-search-hud.png" alt="Semantic search and draggable Radar HUD" width="100%">
+      <br><sub><b>Semantic Search · <code>#1–#N</code> Badges &amp; Draggable Radar HUD</b></sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/preview-hover-links.png" alt="Unified hover preview card and wikilink arcs" width="100%">
+      <br><sub><b>Unified Hover Card · Outgoing / Incoming / Mutual Arcs</b></sub>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/preview-theme-menu.png" alt="Custom frosted-glass theme dropdown" width="84%">
+  <br><sub><b>Custom Frosted-Glass Theme Switcher</b>: 7 handcrafted themes with 3-band swatches &amp; keyboard navigation</sub>
+</p>
 
 ### ✨ Features
 
-- 🏔️ **80-Level Topographic Contours**: Generates smooth, high-precision contour lines reflecting note semantic density across your vault.
-- ⏳ **Chronological Evolution Timeline (Timeline Slider)**: Floating Dynamic Island controller docked at the top center. Scrub through time or play real-time orogeny animations. Notes and terrain contours emerge in perfect 1:1 sync with configurable YAML date support.
-- 🎯 **Semantic Radar Probe & Bidirectional Link HUD**: When switching active notes in Obsidian, the map smoothly pans and centers on the note's coordinates with an animated radar pulse ripple. A glassmorphic HUD card displays the summit domain, **Top-3 closest semantic neighbors**, and **connected wikilinks** with outgoing (`↗`), incoming (`↙`), and bidirectional (`⇄`) badges.
-- 🔍 **Semantic Topographic Search**: Top-left search capsule supports natural-language queries across your vault, surfacing **Top-8 matching notes** with similarity scores, summit domains, and persistent spotlight pins on the map (click to focus, double-click to open).
-- 🕸️ **Wikilinks Network Overlay (Legend & Timeline Synchronized)**: Toggle hairline wikilink connections across the landscape (`Toggle Wikilinks Network`). Edges dynamically intersect both **bottom folder legend visibility** (single-click hide/show or double-click isolate) and the **timeline slider**, rendering connections only when both endpoints are visible.
-- 🧭 **Free Navigation & Seamless Reset (Free Pan & Reset)**: Freely drag and pan across the terrain. Instantly reset to the full global overview by clicking the subtle `⟲` button on the top-right capsule or by double-clicking anywhere on the empty canvas.
-- 🏷️ **Intelligent Mountain Peak Detection & Streaming AI Naming**:
-  - Automatically identifies semantic summits using localized non-maximum suppression (NMS) and synthesizes domain labels via OpenAI-compatible LLMs (DeepSeek, OpenAI, local Ollama / `127.0.0.1`, etc.);
-  - **SSE Streaming & Dual-Stage Watchdog**: Splits connection/TTFB timeout (15s) from stream-idle timeout (30s), natively supports reasoning/thinking models (`reasoning_content` and `<think>` stripping), streams live thinking/output progress with instant cancellation, and falls back to Obsidian `requestUrl` for CORS-restricted endpoints;
-  - **Explicit Diagnostics & Vault-Agnostic Fallback**: Surfaces clear error notices instead of silently masking LLM failures, paired with a general cross-cluster TF-IDF local fallback (no hardcoded tag conventions);
-  - **Rename Summits Only**: Run `Rename Summits Only` from the Command Palette to re-synthesize peak names directly on the existing topography without re-scanning notes or recomputing UMAP.
-- 🌐 **Native Bilingual Interface (i18n)**: Fully localized settings and view panels in both **English** and **Simplified Chinese**, supporting automatic language detection.
-- 🎨 **7 Handcrafted Aesthetic Themes**:
-  - **宋代青绿山水 (Shanshui)**: Traditional Chinese landscape painting with mineral pigments and red seal badges.
-  - **普鲁士工程蓝图 (Blueprint)**: Technical precision cyanotype with technical crosshair markers.
-  - **深空韦伯星云 (Stellar)**: Deep cosmic nebula survey aesthetic with stellar marks.
-  - **瑞士国际主义 (Swiss Minimal)**: Helvetica-inspired modernist layout with clean typographic boxes.
-  - **和纸苔藓若竹 (Matcha & Bamboo)**: Zen garden atmosphere with subtle matcha green gradients.
-  - **文艺复兴手稿 (Da Vinci)**: Renaissance parchment with vintage sepia tonality.
-  - **现代极夜深蓝 (Contemporary)**: Sleek synthetic radar dark mode.
-- ⚡ **Flexible Embedding Engines**:
-  - **Online API (OpenAI Compatible)**: Seamlessly connect to Ollama (local `http://localhost:11434/v1`), SiliconFlow, DeepSeek, or OpenAI endpoints.
-  - **Local Model (Fully Offline)**: Run completely offline using local ONNX embeddings (e.g., `bge-m3`, `jina-embeddings-v2`).
-- 🔌 **Built-in Connection Diagnostics**: Test both embedding and summit-naming endpoints with one click; summit naming diagnostics probe the stream to report the routed model name, TTFB latency, and reasoning-model detection.
-- 🌐 **Interactive Standalone HTML Export**: Export a self-contained, publication-ready interactive HTML file that can be opened in any modern browser without Obsidian running.
-- 🔒 **Zero Telemetry & Strict Privacy**: All processing runs locally within your vault or connects solely to your designated API endpoint. No external user tracking or telemetry.
+- 🏔️ **80-Level Topographic Contours**: Smooth, high-precision contour lines reflecting note semantic density across your vault.
+- 🧊 **Interactive 2D ⇄ 3D Terrain View**: Smoothly uplift the flat map into a WebGL 3D relief with all axes, grids, and walls completely hidden. Orbit with pitch clamping, pan, zoom, and reset to bird's-eye view; switching back to 2D flattens smoothly and disposes WebGL resources.
+- 🪟 **Unified 2D / 3D Hover Preview & Directional Wikilink Arcs**: Hovering any note displays the same glassmorphic card in both 2D and 3D (title, folder dot, summit domain, link count, search match %) with curved directional arcs (**blue** = outgoing, **green** = incoming, **gold** = bidirectional).
+- 🔍 **Unified Semantic Search & `#1`–`#N` Rank Badges**: Natural-language search across your vault renders matching projected **`#1`–`#N`** badges identically in both 2D and 3D (click to locate, double-click to open).
+- 🎯 **Non-Overlapping Layout & Draggable Radar HUD**: Search results stay on the left while the Radar HUD docks cleanly on the right below the toolbar capsule. Drag the 6-dot header grip anywhere inside the viewport (narrow viewports mutually collapse automatically). Lists **Top-3 semantic neighbors** and connected **wikilinks** (`↗`, `↙`, `⇄`).
+- ⏳ **Chronological Evolution Timeline**: Collapsible top-center capsule to scrub through dates or play an orogeny time-lapse synchronizing notes, contours/3D surface, and wikilinks (with optional YAML date field).
+- 🕸️ **Synchronized Wikilinks Overlay**: Intersects dynamically with both the **bottom folder filter bar** (click to toggle, double-click to isolate) and the **timeline slider**.
+- 🎨 **Custom Frosted-Glass Theme Dropdown (7 Themes)**: 3-band palette swatches, active checkmark, keyboard support (`↑` / `↓` / `Home` / `End` / `Enter` / `Esc`), and persistent selection across: **Shanshui**, **Blueprint**, **Stellar**, **Swiss Minimal**, **Matcha & Bamboo**, **Da Vinci**, and **Contemporary**.
+- 🏷️ **Streaming AI Summit Naming**: NMS peak detection + OpenAI-compatible LLM naming (including DeepSeek & local Ollama) with SSE streaming, dual-stage watchdog (15s TTFB / 30s idle), reasoning-model `<think>` stripping, explicit error notices, cross-cluster TF-IDF fallback, and `Rename Summits Only` command.
+- ⚡ **Dual Embedding Engines**: Supports **OpenAI-compatible APIs** and **offline local ONNX models** (`bge-m3`, `jina-embeddings-v2`) with built-in connectivity & TTFB diagnostics.
+- 🌐 **Native Bilingual UI (i18n) & Standalone HTML Export**: Full **English** and **Simplified Chinese** support, plus self-contained interactive HTML export.
+- 🔒 **Zero Telemetry & Strict Privacy**: All processing runs locally or against your configured endpoint only.
+
+### 🖱️ Interaction Cheatsheet
+
+| Surface / Control | Gesture | Action |
+| :--- | :--- | :--- |
+| **2D Blank Canvas** | Drag / Scroll / Double-click | Pan / Zoom / Reset overview (or click `⟲`) |
+| **3D Terrain** | Left-drag | Orbit & tilt camera (pitch-clamped to prevent flip-under) |
+| **3D Terrain** | Right-drag or `Shift + left-drag` | Pan terrain center |
+| **3D Terrain** | Scroll / Double-click blank or `⟲` | Zoom distance / Reset to default bird's-eye angle |
+| **Note Dot (2D/3D)** | Hover / **Single-click** | Unified preview card & arcs / Open note in Obsidian |
+| **Peak Badge (2D/3D)** | **Single-click** | Smoothly zoom or fly camera to summit |
+| **Search Result Item** | **Single-click** / **Double-click** | Locate & update HUD / Open note in Obsidian |
+| **`#1`–`#N` Map Badge** | Hover / **Single-click** / **Double-click** | Preview / Locate & sync / Open note in Obsidian |
+| **Radar HUD** | Drag 6-dot header grip / Click row | Reposition within viewport / Open neighbor or wikilink |
+| **Folder Filter Bar** | **Single-click** / **Double-click** | Toggle folder visibility / Isolate single folder |
+| **Theme Dropdown** | `↑` / `↓` / `Enter` / `Esc` | Navigate & apply theme (persisted automatically) |
 
 ### 🚀 Installation
 

@@ -6,6 +6,9 @@ package-lock.json.bak
 *.local.*
 release-assets/
 
+# Local scratch & tickets
+.scratch/
+
 # Obsidian Plugin Runtime States & User Privacy Data (CRITICAL REDLINE)
 data.json
 cache.json

@@ -101,6 +101,14 @@ export interface ThemeConfig {
 	contourAlpha: number;
 	contourLineAlpha: number;
 	contourLineWidth: number;
+	contourLineColorRgb: string;
+	majorContourEvery: number;
+	majorContourWidth: number;
+	majorContourAlpha: number;
+	minorContourWidth: number;
+	minorContourAlpha: number;
+	hillshadeStrength: number;
+	paperTextureOpacity: number;
 	cmapColors: string[];
 	plotlyColorscale: [number, string][];
 	scatterPalette: string[];
@@ -112,7 +120,7 @@ export interface ThemeConfig {
 	brandSubtitle: string;
 	htmlCustomCss: string;
 	hasGridPattern?: boolean;
-	isDark?: boolean;
+	isDark: boolean;
 }
 
 export interface SemanticSearchResultItem {

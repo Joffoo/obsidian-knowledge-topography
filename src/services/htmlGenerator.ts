@@ -1,5 +1,7 @@
 import { MapData, Point2D } from "../types";
 import { THEMES, getTheme } from "./themes";
+import { buildMapBaseCss, buildRootVarsCss, buildThemeCssVars } from "./mapStyles";
+import { buildMap3dRuntimeScript } from "./map3dRuntime";
 
 export interface HtmlGeneratorOptions {
 	vaultName: string;
@@ -20,19 +22,21 @@ export class HtmlMapGenerator {
 		const clearBtnTitle = isZh ? "清空" : "Clear";
 		const toggleBtnTitle = isZh ? "展开/收起结果" : "Toggle results";
 		const wikilinksBtnTitle = isZh ? "显示双链网络" : "Show Wikilinks Network";
+		const mode2dTitle = isZh ? "切换至 2D 等高线视角" : "Switch to 2D Contour View";
+		const mode3dTitle = isZh ? "切换至 3D 地形视角" : "Switch to 3D Terrain View";
 		const semanticNeighborsTitle = isZh ? "🧭 语义近邻" : "🧭 Semantic Neighbors";
 		const semanticNeighborsBadge = isZh ? "Top 3 隐式相似" : "Top 3 Proximity";
 		const wikilinksSectionTitle = isZh ? "🔗 双向链接" : "🔗 Wikilinks Network";
 		const summitDomainLabel = isZh ? "所属山峰:" : "Summit Domain:";
 		const styleKey = THEMES[initialStyle] ? initialStyle : "shanshui";
 		const theme = getTheme(styleKey);
-
-		const isDark = theme.isDark ?? ["#050505", "#040208", "#0A192F", "#111111"].includes(theme.bgColor);
-		const lineColor = isDark ? "rgba(255, 255, 255, 0.08)" : "rgba(0, 0, 0, 0.08)";
-		const legendBg = isDark ? "rgba(20, 20, 25, 0.7)" : "rgba(245, 245, 240, 0.85)";
-		const hoverBg = isDark ? "rgba(15, 15, 20, 0.95)" : "rgba(255, 255, 255, 0.95)";
-		const hoverText = isDark ? "#FFFFFF" : theme.inkColor;
+		const isDark = theme.isDark;
+		const hoverBg = isDark ? "rgba(12, 17, 27, 0.96)" : "rgba(255, 255, 255, 0.96)";
+		const hoverText = isDark ? "#F8FAFC" : theme.inkColor;
 		const hoverBorder = isDark ? theme.accentColor : theme.secondaryColor;
+		const rootVarsCss = buildRootVarsCss(theme);
+		const baseCss = buildMapBaseCss();
+		const map3dRuntimeScript = buildMap3dRuntimeScript();
 
 		// 1. Grid ranges
 		const gridMin = mapData.gridBounds ? mapData.gridBounds[0] : -0.15;
@@ -49,23 +53,103 @@ export class HtmlMapGenerator {
 			yRange.push(gridMin + (i / (gridH - 1)) * (gridMax - gridMin));
 		}
 
-		// 2. Trace 0: Terrain Heatmap Contours (45 layers)
+		const minorStep = 1 / Math.max(8, theme.contourLevels);
+		const majorStep = minorStep * Math.max(2, theme.majorContourEvery);
+		const minorLineColor = `rgba(${theme.contourLineColorRgb}, ${theme.minorContourAlpha})`;
+		const majorLineColor = `rgba(${theme.contourLineColorRgb}, ${theme.majorContourAlpha})`;
+
 		const traces: any[] = [
 			{
+				name: "__minor_contours__",
 				type: "contour",
 				z: mapData.densityGrid,
 				x: xRange,
 				y: yRange,
-				colorscale: theme.plotlyColorscale,
 				showscale: false,
-				contours: { coloring: "heatmap", showlines: true },
-				line: { width: 0.4, color: lineColor },
-				ncontours: 45,
+				contours: {
+					coloring: "none",
+					showlines: true,
+					start: minorStep,
+					end: 1.0,
+					size: minorStep,
+				},
+				line: {
+					width: theme.minorContourWidth,
+					color: minorLineColor,
+					smoothing: 0.85,
+				},
 				hoverinfo: "skip",
+				showlegend: false,
+			},
+			{
+				name: "__major_contours__",
+				type: "contour",
+				z: mapData.densityGrid,
+				x: xRange,
+				y: yRange,
+				showscale: false,
+				contours: {
+					coloring: "none",
+					showlines: true,
+					start: majorStep,
+					end: 1.0,
+					size: majorStep,
+				},
+				line: {
+					width: theme.majorContourWidth,
+					color: majorLineColor,
+					smoothing: 0.85,
+				},
+				hoverinfo: "skip",
+				showlegend: false,
 			},
 		];
 
-		// 3. Dynamic Traces 1 .. N: Unique Folders Scatters
+		const normLinkPath = (p: string) => (p || "").split("\\").join("/");
+		const degreeCountMap = new Map<string, number>();
+		for (const l of mapData.links || []) {
+			const s = normLinkPath(l.source);
+			const t = normLinkPath(l.target);
+			if (!s || !t || s === t) continue;
+			degreeCountMap.set(s, (degreeCountMap.get(s) || 0) + 1);
+			degreeCountMap.set(t, (degreeCountMap.get(t) || 0) + 1);
+		}
+		const allDegreesSorted = Array.from(degreeCountMap.values()).sort((a, b) => b - a);
+		const topIdx = Math.max(0, Math.floor(allDegreesSorted.length * 0.05));
+		const hubThreshold = Math.max(10, allDegreesSorted[topIdx] || 10);
+		const isHubPoint = (p: Point2D) => {
+			const deg = degreeCountMap.get(normLinkPath(p.path)) || 0;
+			const isMoc = (p.folder || "").toLowerCase().includes("moc");
+			return (isMoc && deg >= 2) || deg >= hubThreshold;
+		};
+		const computeMarkerSize = (p: Point2D) => {
+			const deg = degreeCountMap.get(normLinkPath(p.path)) || 0;
+			if (deg <= 0) return 5.2;
+			const scaled = 6.2 + Math.log2(1 + deg) * 0.95;
+			return Number(Math.min(isHubPoint(p) ? 11.4 : 9.8, scaled).toFixed(2));
+		};
+
+		const hubPoints = mapData.points.filter((p) => isHubPoint(p));
+		const haloColor = isDark ? "rgba(255, 255, 255, 0.42)" : theme.accentColor;
+		traces.push({
+			name: "__hub_halos__",
+			type: "scatter",
+			x: hubPoints.map((p) => p.x),
+			y: hubPoints.map((p) => p.y),
+			mode: "markers",
+			showlegend: false,
+			hoverinfo: "skip",
+			marker: {
+				size: hubPoints.map((p) => computeMarkerSize(p) + 7.5),
+				color: "rgba(0, 0, 0, 0)",
+				opacity: isDark ? 0.52 : 0.42,
+				line: {
+					width: 1.25,
+					color: haloColor,
+				},
+			},
+		});
+
 		const folderMap = new Map<string, Point2D[]>();
 		for (const pt of mapData.points) {
 			const f = pt.folder || "/";
@@ -88,9 +172,9 @@ export class HtmlMapGenerator {
 				y: pts.map((p) => p.y),
 				mode: "markers",
 				marker: {
-					size: 6.5,
+					size: pts.map((p) => computeMarkerSize(p)),
 					color: color,
-					opacity: 0.9,
+					opacity: 0.92,
 					line: markerLine,
 				},
 				name: f,
@@ -101,52 +185,14 @@ export class HtmlMapGenerator {
 							vaultName
 						)}&file=${encodeURIComponent(p.path)}`
 				),
-				hovertemplate:
-					"<b>%{text}</b><br><span style='font-size:10px; color:#888;'>CLICK TO OPEN IN OBSIDIAN</span><extra></extra>",
+				hoverinfo: "none",
 			});
 		}
 
-		// 4. Peak Badges Traces N+1 .. N+M
-		const markers = theme.peakMarkers || ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"];
-		const badgeType = theme.peakBadgeType || "stamp";
-
-		for (let i = 0; i < mapData.clusters.length; i++) {
-			const c = mapData.clusters[i];
-			const marker = markers[i % markers.length] || `${i + 1}`;
-			const t = c.domain;
-			let innerBadge = "";
-			if (badgeType === "stamp") {
-				innerBadge = `<span class='stamp-box'>${marker}</span>&nbsp;<span class='peak-domain-name' style='color:${theme.inkColor};'>${t}</span>`;
-			} else if (badgeType === "crosshair") {
-				innerBadge = `<span style='color:${theme.accentColor}; font-family:monospace; border:1px solid ${theme.accentColor}; padding:1px 4px; font-size:10px;'>${marker}</span>&nbsp;<span class='peak-domain-name' style='color:${theme.inkColor};'>${t}</span>`;
-			} else if (badgeType === "star") {
-				innerBadge = `<span style='color:${theme.accentColor}; text-shadow:0 0 8px ${theme.accentColor}; font-weight:bold;'>✦ ${marker}</span>&nbsp;<span class='peak-domain-name' style='color:${theme.inkColor};'>${t}</span>`;
-			} else if (badgeType === "swiss_box") {
-				innerBadge = `<span style='background:${theme.accentColor}; color:#fff; padding:1px 5px; font-weight:bold; font-size:10px; margin-right:4px;'>${marker}</span><span class='peak-domain-name' style='color:${theme.inkColor}; font-weight:bold;'>${t.toUpperCase()}</span>`;
-			} else if (badgeType === "zen_circle") {
-				innerBadge = `<span style='border:1px solid ${theme.secondaryColor}; border-radius:50%; padding:0 5px; color:${theme.secondaryColor}; font-size:10px;'>${marker}</span>&nbsp;<span class='peak-domain-name' style='color:${theme.inkColor};'>${t}</span>`;
-			} else {
-				innerBadge = `<span class='peak-domain-name' style='color:${theme.secondaryColor}; font-weight:bold;'>[${marker}] ${t.toUpperCase()}</span>`;
-			}
-
-			const fullText = `<span class='peak-pill-card' style='font-family:${theme.fontFamily};'>${innerBadge}</span>`;
-
-			traces.push({
-				type: "scatter",
-				x: [c.x],
-				y: [c.y],
-				mode: "text",
-				text: [fullText],
-				textposition: "top center",
-				hoverinfo: "skip",
-				showlegend: false,
-			});
-		}
-
-		// 5. Layout Configuration
 		const layout = {
 			paper_bgcolor: theme.bgColor,
-			plot_bgcolor: theme.bgColor,
+			plot_bgcolor: "rgba(0,0,0,0)",
+			images: [],
 			xaxis: {
 				showgrid: false,
 				zeroline: false,
@@ -159,19 +205,7 @@ export class HtmlMapGenerator {
 				showticklabels: false,
 				range: [gridMin, gridMax],
 			},
-			showlegend: true,
-			legend: {
-				font: { color: theme.inkColor, size: 10, family: theme.fontFamily },
-				bgcolor: legendBg,
-				bordercolor: lineColor,
-				borderwidth: 1,
-				orientation: "h",
-				yanchor: "bottom",
-				y: 0.02,
-				xanchor: "center",
-				x: 0.5,
-				itemsizing: "constant",
-			},
+			showlegend: false,
 			margin: { l: 0, r: 0, t: 0, b: 0 },
 			clickmode: "event",
 			dragmode: "pan",
@@ -187,33 +221,91 @@ export class HtmlMapGenerator {
 		const brandTitle = theme.brandTitleFormat.replace("{vault_name}", vaultName.toUpperCase());
 		const brandSubtitle = theme.brandSubtitle || "";
 
-		// 7. Theme options for selector
+		const escapeHtml = (value: string): string =>
+			value
+				.replace(/&/g, "&amp;")
+				.replace(/</g, "&lt;")
+				.replace(/>/g, "&gt;")
+				.replace(/"/g, "&quot;");
+
+		const splitThemeName = (fullName: string): { primary: string; subtitle: string } => {
+			const openIdx = fullName.indexOf("(");
+			const closeIdx = fullName.lastIndexOf(")");
+			if (openIdx > 0 && closeIdx > openIdx) {
+				return {
+					primary: fullName.slice(0, openIdx).trim(),
+					subtitle: fullName.slice(openIdx + 1, closeIdx).trim(),
+				};
+			}
+			return { primary: fullName.trim(), subtitle: "" };
+		};
+
+		const buildSwatchGradient = (bgColor: string, midColor: string, accentColor: string): string =>
+			`linear-gradient(135deg, ${bgColor} 0%, ${bgColor} 38%, ${midColor} 38%, ${midColor} 72%, ${accentColor} 72%, ${accentColor} 100%)`;
+
 		const styleOptionsHtml = Object.entries(THEMES)
 			.map(
 				([k, v]) =>
-					`<option value="${k}" ${k === styleKey ? "selected" : ""}>${v.name}</option>`
+					`<option value="${k}" ${k === styleKey ? "selected" : ""}>${escapeHtml(v.name)}</option>`
 			)
 			.join("");
 
-		// 8. Runtime theme database
+		const styleDropdownOptionsHtml = Object.entries(THEMES)
+			.map(([k, v]) => {
+				const meta = splitThemeName(v.name);
+				const midColor = v.cmapColors[2] || v.cmapColors[1] || v.secondaryColor;
+				const swatchBg = buildSwatchGradient(v.bgColor, midColor, v.accentColor);
+				const isSelected = k === styleKey;
+				const subHtml = meta.subtitle
+					? `<span class="style-option-sub">${escapeHtml(meta.subtitle)}</span>`
+					: "";
+				return `<button type="button" class="style-dropdown-option${isSelected ? " is-selected" : ""}" role="option" aria-selected="${isSelected ? "true" : "false"}" data-style-key="${k}" tabindex="-1"><span class="style-swatch style-swatch-option" style="background: ${swatchBg};" aria-hidden="true"></span><span class="style-option-text"><span class="style-option-primary">${escapeHtml(meta.primary)}</span>${subHtml}</span><svg class="style-option-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg></button>`;
+			})
+			.join("");
+
+		const activeThemeMeta = splitThemeName(theme.name);
+		const activeThemeMidColor = theme.cmapColors[2] || theme.cmapColors[1] || theme.secondaryColor;
+		const activeThemeSwatchBg = buildSwatchGradient(theme.bgColor, activeThemeMidColor, theme.accentColor);
+
 		const runtimeThemes: Record<string, any> = {};
 		for (const [k, v] of Object.entries(THEMES)) {
+			const meta = splitThemeName(v.name);
+			const midColor = v.cmapColors[2] || v.cmapColors[1] || v.secondaryColor;
 			runtimeThemes[k] = {
 				id: v.id,
 				name: v.name,
+				display_name: meta.primary,
+				subtitle_name: meta.subtitle,
+				swatch_bg: v.bgColor,
+				swatch_mid: midColor,
+				swatch_accent: v.accentColor,
+				is_dark: v.isDark,
 				bg_color: v.bgColor,
 				ink_color: v.inkColor,
-				secondary_color: v.secondaryColor || v.inkColor,
-				accent_color: v.accentColor || v.inkColor,
+				secondary_color: v.secondaryColor,
+				accent_color: v.accentColor,
+				contour_levels: v.contourLevels,
+				contour_alpha: v.contourAlpha,
+				contour_line_alpha: v.contourLineAlpha,
+				contour_line_width: v.contourLineWidth,
+				contour_line_rgb: v.contourLineColorRgb,
+				major_contour_every: v.majorContourEvery,
+				major_contour_width: v.majorContourWidth,
+				major_contour_alpha: v.majorContourAlpha,
+				minor_contour_width: v.minorContourWidth,
+				minor_contour_alpha: v.minorContourAlpha,
+				hillshade_strength: v.hillshadeStrength,
+				paper_texture_opacity: v.paperTextureOpacity,
 				plotly_colorscale: v.plotlyColorscale,
 				scatter_palette: v.scatterPalette,
-				scatter_edge_color: v.scatterEdgeColor || "none",
+				scatter_edge_color: v.scatterEdgeColor,
 				font_family_web: v.fontFamily,
 				peak_markers: v.peakMarkers,
 				peak_badge_type: v.peakBadgeType,
 				brand_title_format: v.brandTitleFormat,
-				brand_subtitle: v.brandSubtitle || "",
-				html_custom_css: v.htmlCustomCss || "",
+				brand_subtitle: v.brandSubtitle,
+				html_custom_css: v.htmlCustomCss,
+				css_vars: buildThemeCssVars(v),
 			};
 		}
 
@@ -277,7 +369,7 @@ export class HtmlMapGenerator {
 		);
 
 		return `<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="${styleKey}" data-dark="${isDark ? "true" : "false"}">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -285,686 +377,16 @@ export class HtmlMapGenerator {
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@200;400;700&family=JetBrains+Mono:wght@300;500&family=Noto+Serif+SC:wght@300;600&family=Songti+SC&family=STSong&display=swap" rel="stylesheet">
     ${plotlyScriptTag}
     <style>
-        body, html { 
-            margin: 0; padding: 0; 
-            width: 100%; height: 100%; 
-            background-color: ${theme.bgColor}; 
-            overflow: hidden; 
-            position: relative;
-            font-family: ${theme.fontFamily};
-            transition: background-color 0.4s ease;
-            user-select: none;
+        :root {
+${rootVarsCss}
         }
-        #main-stage { width: 100%; height: 100%; display: block; }
-        .plotly-graph-div { width: 100% !important; height: 100% !important; }
-
-        /* Top Left Brand Area (huashu-design) */
-        #brand-container {
-            position: absolute; 
-            top: 32px; left: 40px;
-            pointer-events: none; 
-            z-index: 100;
-            display: flex;
-            flex-direction: column;
-            gap: 5px;
-            transition: all 0.3s ease;
-        }
-        #brand {
-            font-size: 16px;
-            letter-spacing: 6px;
-            color: ${theme.inkColor};
-            font-weight: 600;
-            transition: color 0.3s ease;
-        }
-        #brand-sub {
-            font-size: 10px;
-            letter-spacing: 3px;
-            color: ${theme.secondaryColor};
-            opacity: 0.75;
-            text-transform: uppercase;
-            transition: color 0.3s ease;
-        }
-
-        /* Semantic Search Capsule (huashu-design) */
-        #search-capsule-container {
-            position: absolute;
-            top: 78px;
-            left: 40px;
-            z-index: 1000;
-            display: flex;
-            flex-direction: column;
-            gap: 8px;
-            pointer-events: auto;
-        }
-        #search-capsule {
-            display: flex;
-            align-items: center;
-            gap: 6px;
-            background: ${isDark ? "rgba(20, 20, 25, 0.75)" : "rgba(255, 255, 255, 0.88)"};
-            backdrop-filter: blur(16px);
-            -webkit-backdrop-filter: blur(16px);
-            border: 1px solid ${isDark ? "rgba(255, 255, 255, 0.15)" : "rgba(0, 0, 0, 0.12)"};
-            border-radius: 24px;
-            padding: 5px 12px;
-            box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
-            width: 270px;
-            transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
-        }
-        #search-capsule:focus-within {
-            width: 330px;
-            box-shadow: 0 6px 26px rgba(0, 0, 0, 0.16);
-            border-color: ${theme.accentColor};
-        }
-        .search-icon {
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            opacity: 0.65;
-            color: ${isDark ? "#FFFFFF" : theme.inkColor};
-            flex-shrink: 0;
-        }
-        #search-input {
-            flex: 1;
-            background: transparent;
-            border: none;
-            outline: none;
-            font-size: 12px;
-            font-family: inherit;
-            color: ${isDark ? "#FFFFFF" : theme.inkColor};
-            min-width: 0;
-        }
-        #search-input::placeholder {
-            color: ${isDark ? "rgba(255, 255, 255, 0.45)" : "rgba(0, 0, 0, 0.4)"};
-            font-size: 11px;
-        }
-        .search-btn {
-            background: transparent;
-            border: none;
-            outline: none;
-            cursor: pointer;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            padding: 3px;
-            border-radius: 50%;
-            opacity: 0.6;
-            color: ${isDark ? "#FFFFFF" : theme.inkColor};
-            transition: opacity 0.2s ease, transform 0.2s ease, background 0.2s ease;
-            flex-shrink: 0;
-        }
-        .search-btn:hover {
-            opacity: 1;
-            background: ${isDark ? "rgba(255, 255, 255, 0.12)" : "rgba(0, 0, 0, 0.08)"};
-            transform: scale(1.08);
-        }
-        #search-toggle-icon {
-            transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
-        }
-        .search-toggle-collapsed #search-toggle-icon {
-            transform: rotate(180deg);
-        }
-        #search-results-panel {
-            display: none;
-            flex-direction: column;
-            width: 330px;
-            max-height: 380px;
-            background: ${isDark ? "rgba(18, 18, 24, 0.92)" : "rgba(255, 255, 255, 0.94)"};
-            backdrop-filter: blur(20px);
-            -webkit-backdrop-filter: blur(20px);
-            border: 1px solid ${isDark ? "rgba(255, 255, 255, 0.15)" : "rgba(0, 0, 0, 0.12)"};
-            border-radius: 16px;
-            box-shadow: 0 10px 32px rgba(0, 0, 0, 0.2);
-            overflow: hidden;
-            animation: searchFadeIn 0.25s cubic-bezier(0.16, 1, 0.3, 1);
-        }
-        #search-results-panel.active {
-            display: flex;
-        }
-        @keyframes searchFadeIn {
-            from { opacity: 0; transform: translateY(-6px); }
-            to { opacity: 1; transform: translateY(0); }
-        }
-        @keyframes spin {
-            from { transform: rotate(0deg); }
-            to { transform: rotate(360deg); }
-        }
-        #search-status-bar {
-            padding: 9px 14px;
-            font-size: 11px;
-            opacity: 0.75;
-            border-bottom: 1px solid ${isDark ? "rgba(255, 255, 255, 0.08)" : "rgba(0, 0, 0, 0.06)"};
-            display: flex;
-            align-items: center;
-            gap: 6px;
-        }
-        #search-results-list {
-            overflow-y: auto;
-            max-height: 320px;
-            padding: 6px;
-            display: flex;
-            flex-direction: column;
-            gap: 4px;
-        }
-        #search-results-list::-webkit-scrollbar {
-            width: 4px;
-        }
-        #search-results-list::-webkit-scrollbar-thumb {
-            background: ${isDark ? "rgba(255, 255, 255, 0.2)" : "rgba(0, 0, 0, 0.15)"};
-            border-radius: 4px;
-        }
-        .search-result-item {
-            display: flex;
-            flex-direction: column;
-            gap: 3px;
-            padding: 8px 10px;
-            border-radius: 10px;
-            cursor: pointer;
-            background: transparent;
-            transition: background 0.18s ease, transform 0.18s ease;
-        }
-        .search-result-item:hover, .search-result-item.selected {
-            background: ${isDark ? "rgba(255, 255, 255, 0.08)" : "rgba(0, 0, 0, 0.05)"};
-            transform: translateX(2px);
-        }
-        .search-item-top {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 8px;
-        }
-        .search-item-title {
-            font-size: 12px;
-            font-weight: 600;
-            color: ${isDark ? "#FFFFFF" : theme.inkColor};
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-        }
-        .search-item-badge {
-            font-size: 10px;
-            font-weight: 700;
-            padding: 1px 6px;
-            border-radius: 10px;
-            background: ${theme.accentColor}22;
-            color: ${theme.accentColor};
-            flex-shrink: 0;
-            border: 1px solid ${theme.accentColor}44;
-        }
-        .search-item-bottom {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            font-size: 10px;
-            opacity: 0.65;
-            color: ${isDark ? "#CCCCCC" : theme.secondaryColor};
-        }
-        .search-item-domain {
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-            max-width: 180px;
-        }
-        .search-item-folder {
-            font-family: monospace;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-            max-width: 100px;
-        }
-
-        /* Top Right Style Switcher Capsule (huashu-design) */
-        #style-switcher-capsule {
-            position: absolute;
-            top: 28px; right: 36px;
-            z-index: 1000;
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            background: ${isDark ? "rgba(20, 20, 25, 0.7)" : "rgba(255, 255, 255, 0.85)"};
-            backdrop-filter: blur(16px);
-            -webkit-backdrop-filter: blur(16px);
-            border: 1px solid ${isDark ? "rgba(255, 255, 255, 0.15)" : "rgba(0, 0, 0, 0.1)"};
-            border-radius: 30px;
-            padding: 5px 12px;
-            box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
-            transition: all 0.3s ease;
-        }
-        #style-switcher-capsule:hover {
-            box-shadow: 0 6px 24px rgba(0, 0, 0, 0.15);
-            transform: translateY(-1px);
-        }
-        .capsule-btn {
-            background: transparent;
-            border: none;
-            outline: none;
-            cursor: pointer;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 13px;
-            padding: 2px 4px;
-            opacity: 0.75;
-            color: inherit;
-            border-radius: 4px;
-            transition: opacity 0.2s ease, transform 0.2s ease, background 0.2s ease;
-        }
-        .capsule-btn:hover {
-            opacity: 1;
-            transform: scale(1.1);
-        }
-        .capsule-btn[aria-pressed="true"] {
-            opacity: 1;
-        }
-        .scatterlayer .trace.lines path {
-            pointer-events: none !important;
-        }
-        .capsule-divider {
-            width: 1px;
-            height: 14px;
-            background: ${isDark ? "rgba(255, 255, 255, 0.2)" : "rgba(0, 0, 0, 0.15)"};
-            margin: 0 2px;
-        }
-        .capsule-icon {
-            font-size: 14px;
-            opacity: 0.7;
-            user-select: none;
-        }
-        #style-select {
-            appearance: none;
-            -webkit-appearance: none;
-            -moz-appearance: none;
-            background: transparent;
-            border: none;
-            outline: none;
-            color: ${isDark ? "#FFFFFF" : theme.inkColor};
-            font-size: 12px;
-            font-weight: 500;
-            font-family: inherit;
-            cursor: pointer;
-            padding-right: 18px;
-            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath fill='none' stroke='%23888888' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round' d='M1 1l4 4 4-4'/%3E%3C/svg%3E");
-            background-repeat: no-repeat;
-            background-position: right 2px center;
-            transition: color 0.3s ease;
-        }
-        #style-select option {
-            background-color: #1A1A1A;
-            color: #FFFFFF;
-            font-size: 12px;
-            padding: 8px;
-        }
-
-        .stamp-box {
-            border: 1.5px solid ${theme.accentColor};
-            color: ${theme.accentColor};
-            padding: 1px 4px;
-            font-weight: bold;
-            border-radius: 2px;
-            background: rgba(236, 231, 222, 0.85);
-            font-size: 10px;
-        }
-
-        .peak-pill-card {
-            display: inline-flex;
-            align-items: center;
-            background: ${isDark ? "rgba(18, 18, 24, 0.90)" : "rgba(252, 250, 244, 0.94)"};
-            backdrop-filter: blur(8px);
-            -webkit-backdrop-filter: blur(8px);
-            border: 1px solid ${isDark ? "rgba(255, 255, 255, 0.16)" : "rgba(0, 0, 0, 0.14)"};
-            border-radius: 20px;
-            padding: 3px 10px 3px 8px;
-            box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
-            pointer-events: none;
-            user-select: none;
-            white-space: nowrap;
-            transition: all 0.3s ease;
-        }
-
-        .peak-domain-name {
-            font-weight: 700;
-            font-size: 12px;
-            letter-spacing: 1.5px;
-            margin-left: 2px;
-            text-shadow: ${isDark ? "0 1px 4px rgba(0,0,0,0.8)" : "0 1px 2px rgba(255,255,255,0.8)"};
-        }
-
-        /* Radar Probe HUD Card */
-        #radar-hud {
-            position: absolute;
-            bottom: 30px;
-            left: 36px;
-            z-index: 1000;
-            width: 320px;
-            max-width: calc(100vw - 72px);
-            max-height: 480px;
-            background: ${isDark ? "rgba(18, 18, 24, 0.88)" : "rgba(255, 255, 255, 0.92)"};
-            backdrop-filter: blur(20px);
-            -webkit-backdrop-filter: blur(20px);
-            border: 1px solid ${isDark ? "rgba(255, 255, 255, 0.15)" : "rgba(0, 0, 0, 0.12)"};
-            border-radius: 16px;
-            padding: 14px 16px;
-            box-shadow: 0 10px 32px rgba(0, 0, 0, 0.18);
-            font-size: 12px;
-            color: ${isDark ? "#E0E0E0" : theme.inkColor};
-            display: none;
-            flex-direction: column;
-            gap: 10px;
-            transition: opacity 0.3s ease, transform 0.3s ease;
-            transform: translateY(8px);
-            opacity: 0;
-            pointer-events: auto;
-        }
-        #radar-hud.active {
-            display: flex;
-            opacity: 1;
-            transform: translateY(0);
-        }
-        .hud-header {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            font-weight: 700;
-            font-size: 13px;
-            letter-spacing: 0.5px;
-            border-bottom: 1px solid ${isDark ? "rgba(255, 255, 255, 0.1)" : "rgba(0, 0, 0, 0.08)"};
-            padding-bottom: 8px;
-        }
-        .hud-header-title {
-            display: flex;
-            align-items: center;
-            gap: 6px;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-        }
-        .hud-close-btn {
-            background: transparent;
-            border: none;
-            cursor: pointer;
-            font-size: 14px;
-            color: inherit;
-            opacity: 0.6;
-            padding: 2px 6px;
-            border-radius: 4px;
-        }
-        .hud-close-btn:hover {
-            opacity: 1;
-            background: ${isDark ? "rgba(255,255,255,0.1)" : "rgba(0,0,0,0.06)"};
-        }
-        .hud-body {
-            display: flex;
-            flex-direction: column;
-            gap: 10px;
-            line-height: 1.5;
-            overflow-y: auto;
-            max-height: 400px;
-            padding-right: 2px;
-        }
-        .hud-body::-webkit-scrollbar {
-            width: 3px;
-        }
-        .hud-body::-webkit-scrollbar-thumb {
-            background: ${isDark ? "rgba(255, 255, 255, 0.2)" : "rgba(0, 0, 0, 0.15)"};
-            border-radius: 2px;
-        }
-        .hud-row {
-            display: flex;
-            align-items: baseline;
-            gap: 6px;
-        }
-        .hud-label {
-            font-size: 11px;
-            opacity: 0.65;
-            flex-shrink: 0;
-        }
-        .hud-value {
-            font-weight: 600;
-            color: ${theme.accentColor};
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-        }
-        .hud-section {
-            display: flex;
-            flex-direction: column;
-            gap: 5px;
-        }
-        .hud-section-header {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-        }
-        .hud-section-title {
-            font-size: 11px;
-            font-weight: 600;
-            opacity: 0.85;
-            display: flex;
-            align-items: center;
-            gap: 4px;
-        }
-        .hud-section-badge {
-            font-size: 10px;
-            opacity: 0.5;
-            font-family: monospace;
-        }
-        .hud-neighbors-list, .hud-wikilinks-list {
-            display: flex;
-            flex-direction: column;
-            gap: 4px;
-        }
-        .hud-wikilinks-list {
-            max-height: 120px;
-            overflow-y: auto;
-            padding-right: 2px;
-        }
-        .hud-wikilinks-list::-webkit-scrollbar {
-            width: 3px;
-        }
-        .hud-wikilinks-list::-webkit-scrollbar-thumb {
-            background: ${isDark ? "rgba(255, 255, 255, 0.2)" : "rgba(0, 0, 0, 0.15)"};
-            border-radius: 2px;
-        }
-        .hud-neighbor-item, .hud-link-item {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            background: ${isDark ? "rgba(255, 255, 255, 0.05)" : "rgba(0, 0, 0, 0.03)"};
-            border-radius: 6px;
-            padding: 5px 8px;
-            cursor: pointer;
-            transition: background 0.2s ease, transform 0.15s ease;
-            text-decoration: none;
-            color: inherit;
-        }
-        .hud-neighbor-item:hover, .hud-link-item:hover {
-            background: ${isDark ? "rgba(255, 255, 255, 0.12)" : "rgba(0, 0, 0, 0.07)"};
-            transform: translateX(2px);
-        }
-        .hud-neighbor-title, .hud-link-title {
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-            font-size: 11px;
-            flex: 1;
-        }
-        .hud-neighbor-dist {
-            font-size: 10px;
-            opacity: 0.55;
-            font-family: monospace;
-            margin-left: 6px;
-            flex-shrink: 0;
-        }
-        .hud-link-badge {
-            font-size: 10px;
-            padding: 1px 5px;
-            border-radius: 4px;
-            margin-left: 6px;
-            flex-shrink: 0;
-            font-weight: 500;
-        }
-        .hud-link-out {
-            color: ${isDark ? "#81A1C1" : "#2E6B9E"};
-            background: ${isDark ? "rgba(129, 161, 193, 0.18)" : "rgba(46, 107, 158, 0.12)"};
-        }
-        .hud-link-in {
-            color: ${isDark ? "#A3BE8C" : "#3B7A57"};
-            background: ${isDark ? "rgba(163, 190, 140, 0.18)" : "rgba(59, 122, 87, 0.12)"};
-        }
-        .hud-link-bi {
-            color: ${isDark ? "#EBCB8B" : "#B8860B"};
-            background: ${isDark ? "rgba(235, 203, 139, 0.18)" : "rgba(184, 134, 11, 0.12)"};
-        }
-        .hud-empty-hint {
-            font-size: 10px;
-            opacity: 0.45;
-            padding: 4px 6px;
-            font-style: italic;
-        }
-
-        /* Time Evolution Slider Capsule (huashu-design) */
-        #time-slider-capsule {
-            position: absolute;
-            top: 24px;
-            left: 50%;
-            transform: translateX(-50%);
-            z-index: 1000;
-            display: flex;
-            align-items: center;
-            background: ${isDark ? "rgba(18, 18, 24, 0.88)" : "rgba(255, 255, 255, 0.90)"};
-            backdrop-filter: blur(20px);
-            -webkit-backdrop-filter: blur(20px);
-            border: 1px solid ${isDark ? "rgba(255, 255, 255, 0.15)" : "rgba(0, 0, 0, 0.10)"};
-            border-radius: 40px;
-            padding: 5px 12px;
-            box-shadow: 0 8px 30px rgba(0, 0, 0, 0.14);
-            transition: all 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
-            user-select: none;
-            gap: 8px;
-        }
-        #time-slider-capsule.minimized {
-            padding: 6px 10px;
-            border-radius: 50px;
-        }
-        #time-slider-capsule.minimized .time-capsule-body {
-            display: none !important;
-        }
-        .time-capsule-toggle {
-            background: transparent;
-            border: none;
-            cursor: pointer;
-            font-size: 14px;
-            padding: 4px;
-            border-radius: 50%;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            opacity: 0.8;
-            transition: transform 0.2s ease, opacity 0.2s ease;
-        }
-        .time-capsule-toggle:hover {
-            opacity: 1;
-            transform: scale(1.1);
-        }
-        .time-capsule-body {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-        }
-        .time-btn {
-            background: ${isDark ? "rgba(255, 255, 255, 0.1)" : "rgba(0, 0, 0, 0.05)"};
-            border: 1px solid ${isDark ? "rgba(255, 255, 255, 0.15)" : "rgba(0, 0, 0, 0.1)"};
-            color: ${isDark ? "#FFFFFF" : theme.inkColor};
-            border-radius: 50%;
-            width: 32px;
-            height: 32px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            cursor: pointer;
-            font-size: 13px;
-            transition: all 0.2s ease;
-            flex-shrink: 0;
-        }
-        .time-btn:hover {
-            background: ${theme.accentColor};
-            color: #FFFFFF;
-            border-color: ${theme.accentColor};
-            transform: scale(1.05);
-        }
-        .time-reset-btn {
-            border-radius: 16px;
-            width: auto;
-            padding: 4px 10px;
-            font-size: 11px;
-            font-weight: 600;
-            letter-spacing: 0.5px;
-        }
-        .time-center-block {
-            display: flex;
-            flex-direction: column;
-            gap: 4px;
-            min-width: 250px;
-        }
-        .time-header-meta {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            font-size: 11px;
-            line-height: 1.2;
-            color: ${isDark ? "rgba(255, 255, 255, 0.85)" : theme.inkColor};
-        }
-        .time-date-text {
-            font-weight: 600;
-            letter-spacing: 0.5px;
-        }
-        .time-badge {
-            font-size: 10px;
-            opacity: 0.65;
-            font-family: monospace;
-        }
-        .time-track-wrapper {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-        }
-        .time-bound-label {
-            font-size: 9px;
-            opacity: 0.5;
-            font-family: monospace;
-            white-space: nowrap;
-        }
-        .time-slider {
-            -webkit-appearance: none;
-            appearance: none;
-            width: 100%;
-            height: 4px;
-            border-radius: 2px;
-            background: ${isDark ? "rgba(255, 255, 255, 0.2)" : "rgba(0, 0, 0, 0.12)"};
-            outline: none;
-            cursor: pointer;
-            transition: background 0.2s;
-        }
-        .time-slider::-webkit-slider-thumb {
-            -webkit-appearance: none;
-            appearance: none;
-            width: 14px;
-            height: 14px;
-            border-radius: 50%;
-            background: ${theme.accentColor};
-            border: 2px solid ${isDark ? "#121218" : "#FFFFFF"};
-            box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
-            cursor: pointer;
-            transition: transform 0.15s ease, background-color 0.2s;
-        }
-        .time-slider::-webkit-slider-thumb:hover {
-            transform: scale(1.25);
-        }
+${baseCss}
     </style>
     <style id="theme-custom-style">
         ${theme.htmlCustomCss}
     </style>
 </head>
-<body>
+<body data-theme="${styleKey}" data-dark="${isDark ? "true" : "false"}">
     <div id="brand-container">
         <div id="brand">${brandTitle}</div>
         <div id="brand-sub">${brandSubtitle}</div>
@@ -1007,8 +429,24 @@ export class HtmlMapGenerator {
             </svg>
         </button>
         <div class="capsule-divider"></div>
-        <span class="capsule-icon">🧭</span>
-        <select id="style-select" title="切换地貌视觉风格">
+        <div id="view-mode-toggle" class="view-mode-segmented" role="group" aria-label="View Mode">
+            <button type="button" id="mode-2d-btn" class="view-mode-btn is-active" data-mode="2d" aria-pressed="true" title="${mode2dTitle}" aria-label="${mode2dTitle}">2D</button>
+            <button type="button" id="mode-25d-btn" class="view-mode-btn" data-mode="25d" aria-pressed="false" title="${mode3dTitle}" aria-label="${mode3dTitle}">3D</button>
+        </div>
+        <div class="capsule-divider"></div>
+        <div id="style-dropdown" class="style-dropdown">
+            <button type="button" id="style-dropdown-trigger" class="style-dropdown-trigger" aria-haspopup="listbox" aria-expanded="false" aria-controls="style-dropdown-menu" title="切换地貌视觉风格">
+                <span class="style-swatch" id="style-dropdown-swatch" style="background: ${activeThemeSwatchBg};" aria-hidden="true"></span>
+                <span id="style-dropdown-label" class="style-dropdown-label">${escapeHtml(activeThemeMeta.primary)}</span>
+                <svg class="style-dropdown-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="6 9 12 15 18 9"></polyline>
+                </svg>
+            </button>
+            <div id="style-dropdown-menu" class="style-dropdown-menu" role="listbox" aria-label="视觉风格">
+                ${styleDropdownOptionsHtml}
+            </div>
+        </div>
+        <select id="style-select" class="sr-only-select" aria-hidden="true" tabindex="-1">
             ${styleOptionsHtml}
         </select>
     </div>
@@ -1016,6 +454,16 @@ export class HtmlMapGenerator {
     <!-- Radar HUD Card -->
     <div id="radar-hud">
         <div class="hud-header">
+            <span class="hud-drag-grip" aria-hidden="true">
+                <svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor">
+                    <circle cx="2.5" cy="2.5" r="1.25"></circle>
+                    <circle cx="7.5" cy="2.5" r="1.25"></circle>
+                    <circle cx="2.5" cy="7" r="1.25"></circle>
+                    <circle cx="7.5" cy="7" r="1.25"></circle>
+                    <circle cx="2.5" cy="11.5" r="1.25"></circle>
+                    <circle cx="7.5" cy="11.5" r="1.25"></circle>
+                </svg>
+            </span>
             <div class="hud-header-title">
                 <span>📍</span>
                 <span id="hud-note-title">--</span>
@@ -1050,8 +498,15 @@ export class HtmlMapGenerator {
 
     <!-- Time Evolution Slider Capsule (huashu-design) -->
     ${showTimeSlider ? `
-    <div id="time-slider-capsule">
-        <button id="time-toggle-btn" class="time-capsule-toggle" title="折叠/展开时光轴">⏳</button>
+    <div id="time-slider-capsule" class="minimized">
+        <button id="time-toggle-btn" class="time-capsule-toggle" title="折叠/展开时光轴" aria-expanded="false">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M5 22h14"></path>
+                <path d="M5 2h14"></path>
+                <path d="M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22"></path>
+                <path d="M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2"></path>
+            </svg>
+        </button>
         <div id="time-capsule-content" class="time-capsule-body">
             <button id="time-play-btn" class="time-btn time-play-btn" title="播放造山演化 (Play Time-lapse)">
                 <span id="time-play-icon">▶</span>
@@ -1073,8 +528,18 @@ export class HtmlMapGenerator {
         </div>
     </div>` : ''}
 
+    <div id="folder-filter-bar" role="toolbar" aria-label="Folder Filter"></div>
+
     <div id="main-stage">
         <div id="map-plot" class="plotly-graph-div"></div>
+        <div id="map-plot-3d" class="plotly-graph-div"></div>
+        <div id="paper-texture-overlay"></div>
+        <svg id="peak-leaders-layer"></svg>
+        <div id="peak-badges-layer"></div>
+        <div id="search-rank-layer"></div>
+        <svg id="km-hover-arcs"></svg>
+        <div id="km-node-hover-ring"></div>
+        <div id="km-node-hover-tooltip"></div>
     </div>
 
     <script>
@@ -1096,6 +561,13 @@ export class HtmlMapGenerator {
         const ALL_LINKS = ${allLinksJson};
         let isWikilinksVisible = false;
         const UNIQUE_FOLDERS_SET = new Set(UNIQUE_FOLDERS);
+        let visibleFoldersSet = new Set(UNIQUE_FOLDERS);
+        let isolatedFolderName = null;
+        const FOLDER_COUNTS_MAP = {};
+        for (let i = 0; i < ALL_POINTS.length; i++) {
+            const fp = ALL_POINTS[i].folder || '/';
+            FOLDER_COUNTS_MAP[fp] = (FOLDER_COUNTS_MAP[fp] || 0) + 1;
+        }
         let isUpdatingWikilinks = false;
 
         function normalizePath(p) {
@@ -1103,21 +575,137 @@ export class HtmlMapGenerator {
             return p.split('\\\\').join('/');
         }
 
-        function getVisibleFolderSet(plotEl) {
-            if (!plotEl || !plotEl.data) return null;
-            const visibleFolders = new Set();
-            const maxIdx = Math.min(UNIQUE_FOLDERS.length, plotEl.data.length - 1);
-            for (let i = 1; i <= maxIdx; i++) {
-                const trace = plotEl.data[i];
-                if (!trace || !UNIQUE_FOLDERS_SET.has(trace.name)) continue;
-                if (trace.visible !== false && trace.visible !== 'legendonly') {
-                    visibleFolders.add(trace.name);
+        function getFolderTraceIndices(plotEl) {
+            const indices = [];
+            if (!plotEl || !plotEl.data) return indices;
+            for (let i = 0; i < plotEl.data.length; i++) {
+                const tr = plotEl.data[i];
+                if (tr && UNIQUE_FOLDERS_SET.has(tr.name)) {
+                    indices.push(i);
                 }
             }
-            if (visibleFolders.size === UNIQUE_FOLDERS.length) {
+            return indices;
+        }
+
+        function getVisibleFolderSet() {
+            if (visibleFoldersSet.size === UNIQUE_FOLDERS.length) {
                 return null;
             }
-            return visibleFolders;
+            return new Set(visibleFoldersSet);
+        }
+
+        function updateFolderPillStates() {
+            const bar = document.getElementById('folder-filter-bar');
+            if (!bar) return;
+            const pills = bar.querySelectorAll('.folder-pill');
+            pills.forEach(function(pill) {
+                const folderName = pill.getAttribute('data-folder');
+                const isVis = visibleFoldersSet.has(folderName);
+                const isIso = isolatedFolderName === folderName;
+                pill.classList.toggle('is-hidden', !isVis);
+                pill.classList.toggle('is-isolated', isIso);
+                pill.setAttribute('aria-pressed', isVis ? 'true' : 'false');
+            });
+        }
+
+        function applyFolderVisibility() {
+            hideNodeHoverCard();
+            updateFolderPillStates();
+            const plotEl = document.getElementById('map-plot');
+            if (plotEl && plotEl.data) {
+                const fIndices = getFolderTraceIndices(plotEl);
+                if (fIndices.length > 0) {
+                    const visArr = fIndices.map(function(idx) {
+                        return visibleFoldersSet.has(plotEl.data[idx].name);
+                    });
+                    Plotly.restyle(plotEl, { visible: visArr }, fIndices);
+                }
+                refreshHubHalos(plotEl);
+                refreshWikilinksNetwork(plotEl);
+                updateFocusLinks(plotEl);
+                updateSearchSpotlight2D(plotEl);
+            }
+            updateSearchRankPositionsNow();
+            if (typeof window.__kmOnFolderFilterChange === 'function') {
+                window.__kmOnFolderFilterChange(visibleFoldersSet);
+            }
+            if (window.__km3d && window.__km3d.isActive()) {
+                window.__km3d.onFolderFilterChange(visibleFoldersSet);
+            }
+        }
+
+        function renderFolderFilterBar(theme) {
+            const bar = document.getElementById('folder-filter-bar');
+            if (!bar) return;
+            if (bar.children.length !== UNIQUE_FOLDERS.length) {
+                bar.innerHTML = '';
+                for (let i = 0; i < UNIQUE_FOLDERS.length; i++) {
+                    const f = UNIQUE_FOLDERS[i];
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.className = 'folder-pill';
+                    btn.setAttribute('data-folder', f);
+                    btn.setAttribute('title', IS_ZH ? '单击切换显隐，双击单独聚焦' : 'Click to toggle, double-click to isolate');
+                    const dot = document.createElement('span');
+                    dot.className = 'folder-pill-dot';
+                    const nameSpan = document.createElement('span');
+                    nameSpan.className = 'folder-pill-name';
+                    nameSpan.textContent = f;
+                    const countSpan = document.createElement('span');
+                    countSpan.className = 'folder-pill-count';
+                    countSpan.textContent = String(FOLDER_COUNTS_MAP[f] || 0);
+                    btn.appendChild(dot);
+                    btn.appendChild(nameSpan);
+                    btn.appendChild(countSpan);
+                    let clickTimer = null;
+                    btn.addEventListener('click', (function(folderName) {
+                        return function() {
+                            if (clickTimer) clearTimeout(clickTimer);
+                            clickTimer = setTimeout(function() {
+                                clickTimer = null;
+                                isolatedFolderName = null;
+                                if (visibleFoldersSet.has(folderName)) {
+                                    if (visibleFoldersSet.size === 1) {
+                                        visibleFoldersSet = new Set(UNIQUE_FOLDERS);
+                                    } else {
+                                        visibleFoldersSet.delete(folderName);
+                                    }
+                                } else {
+                                    visibleFoldersSet.add(folderName);
+                                }
+                                applyFolderVisibility();
+                            }, 220);
+                        };
+                    })(f));
+                    btn.addEventListener('dblclick', (function(folderName) {
+                        return function(e) {
+                            e.preventDefault();
+                            if (clickTimer) {
+                                clearTimeout(clickTimer);
+                                clickTimer = null;
+                            }
+                            if (isolatedFolderName === folderName && visibleFoldersSet.size === 1) {
+                                isolatedFolderName = null;
+                                visibleFoldersSet = new Set(UNIQUE_FOLDERS);
+                            } else {
+                                isolatedFolderName = folderName;
+                                visibleFoldersSet = new Set([folderName]);
+                            }
+                            applyFolderVisibility();
+                        };
+                    })(f));
+                    bar.appendChild(btn);
+                }
+            }
+            const palette = (theme && theme.scatter_palette) ? theme.scatter_palette : ['#4A90E2'];
+            const pills = bar.querySelectorAll('.folder-pill');
+            pills.forEach(function(pill, idx) {
+                const dot = pill.querySelector('.folder-pill-dot');
+                if (dot) {
+                    dot.style.backgroundColor = palette[idx % palette.length];
+                }
+            });
+            updateFolderPillStates();
         }
 
         function getVisiblePathSet(plotEl) {
@@ -1169,9 +757,413 @@ export class HtmlMapGenerator {
             PATH_COORD_MAP.set(normalizePath(p.path), p);
         }
 
-        function getWikilinksLineColor(theme) {
-            const isDark = ['#050505', '#040208', '#0A192F', '#111111'].includes(theme.bg_color);
-            return isDark ? 'rgba(255, 255, 255, 0.22)' : 'rgba(30, 40, 60, 0.25)';
+        const DEGREE_MAP = new Map();
+        const ADJACENCY_OUT = new Map();
+        const ADJACENCY_IN = new Map();
+        for (let i = 0; i < ALL_LINKS.length; i++) {
+            const l = ALL_LINKS[i];
+            const s = normalizePath(l.s);
+            const t = normalizePath(l.t);
+            if (!s || !t || s === t) continue;
+            DEGREE_MAP.set(s, (DEGREE_MAP.get(s) || 0) + 1);
+            DEGREE_MAP.set(t, (DEGREE_MAP.get(t) || 0) + 1);
+            if (!ADJACENCY_OUT.has(s)) ADJACENCY_OUT.set(s, new Set());
+            ADJACENCY_OUT.get(s).add(t);
+            if (!ADJACENCY_IN.has(t)) ADJACENCY_IN.set(t, new Set());
+            ADJACENCY_IN.get(t).add(s);
+        }
+        const SORTED_DEGREES = Array.from(DEGREE_MAP.values()).sort(function(a, b) { return b - a; });
+        const HUB_THRESHOLD = Math.max(10, SORTED_DEGREES[Math.max(0, Math.floor(SORTED_DEGREES.length * 0.05))] || 10);
+
+        function isHubNode(pt) {
+            const deg = DEGREE_MAP.get(normalizePath(pt.path)) || 0;
+            const isMoc = String(pt.folder || '').toLowerCase().indexOf('moc') !== -1;
+            return (isMoc && deg >= 2) || deg >= HUB_THRESHOLD;
+        }
+
+        function getNodeMarkerSize(pt) {
+            const deg = DEGREE_MAP.get(normalizePath(pt.path)) || 0;
+            if (deg <= 0) return 5.2;
+            const scaled = 6.2 + Math.log2(1 + deg) * 0.95;
+            return Number(Math.min(isHubNode(pt) ? 11.4 : 9.8, scaled).toFixed(2));
+        }
+
+        function refreshHubHalos(plotEl) {
+            if (!plotEl || !plotEl.data) return;
+            const hubIdx = plotEl.data.findIndex(function(t) { return t.name === '__hub_halos__'; });
+            if (hubIdx === -1) return;
+            const activePathSet = getVisiblePathSet(plotEl);
+            const curKey = (document.getElementById('style-select') ? document.getElementById('style-select').value : null) || INITIAL_STYLE;
+            const curTheme = THEMES_DATA[curKey] || THEMES_DATA['shanshui'];
+            const hubs = [];
+            for (let i = 0; i < ALL_POINTS.length; i++) {
+                const pt = ALL_POINTS[i];
+                if (!isHubNode(pt)) continue;
+                if (activePathSet && !activePathSet.has(normalizePath(pt.path))) continue;
+                hubs.push(pt);
+            }
+            const haloColor = curTheme.is_dark ? 'rgba(255, 255, 255, 0.42)' : curTheme.accent_color;
+            Plotly.restyle(plotEl, {
+                x: [hubs.map(function(p) { return p.x; })],
+                y: [hubs.map(function(p) { return p.y; })],
+                'marker.size': [hubs.map(function(p) { return getNodeMarkerSize(p) + 7.5; })],
+                'marker.opacity': [curTheme.is_dark ? 0.52 : 0.42],
+                'marker.line.color': [haloColor]
+            }, [hubIdx]);
+        }
+
+        function appendQuadraticArc(xArr, yArr, p1, p2, segments) {
+            const segs = segments || 9;
+            const dx = p2.x - p1.x;
+            const dy = p2.y - p1.y;
+            const dist = Math.hypot(dx, dy);
+            if (dist < 0.0001) return;
+            const curveAmp = Math.min(0.06, dist * 0.15);
+            const nx = -dy / dist;
+            const ny = dx / dist;
+            const sign = (p1.x + p1.y <= p2.x + p2.y) ? 1 : -1;
+            const cx = (p1.x + p2.x) * 0.5 + nx * curveAmp * sign;
+            const cy = (p1.y + p2.y) * 0.5 + ny * curveAmp * sign;
+            for (let s = 0; s <= segs; s++) {
+                const t = s / segs;
+                const inv = 1 - t;
+                xArr.push(inv * inv * p1.x + 2 * inv * t * cx + t * t * p2.x);
+                yArr.push(inv * inv * p1.y + 2 * inv * t * cy + t * t * p2.y);
+            }
+            xArr.push(null);
+            yArr.push(null);
+        }
+
+        let selectedNotePath = null;
+        let hoveredNotePath = null;
+
+        function getFocusLinkColors(theme, densityRatio) {
+            const alpha = densityRatio <= 0 ? 0.85 : Math.max(0.34, 0.85 - densityRatio * 0.51);
+            const biAlpha = densityRatio <= 0 ? 0.92 : Math.max(0.38, 0.92 - densityRatio * 0.54);
+            if (theme.is_dark) {
+                return {
+                    out: 'rgba(125, 211, 252, ' + alpha.toFixed(2) + ')',
+                    in: 'rgba(110, 231, 183, ' + alpha.toFixed(2) + ')',
+                    bi: 'rgba(252, 211, 77, ' + biAlpha.toFixed(2) + ')'
+                };
+            }
+            return {
+                out: 'rgba(29, 94, 143, ' + alpha.toFixed(2) + ')',
+                in: 'rgba(44, 107, 75, ' + alpha.toFixed(2) + ')',
+                bi: 'rgba(180, 114, 10, ' + biAlpha.toFixed(2) + ')'
+            };
+        }
+
+        function getWikilinksLineColor(theme, dimmed) {
+            if (dimmed) {
+                return theme.is_dark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(30, 40, 60, 0.06)';
+            }
+            return theme.is_dark ? 'rgba(226, 241, 255, 0.16)' : 'rgba(30, 40, 60, 0.16)';
+        }
+
+        function updateFocusLinks(plotEl) {
+            if (window.__km3d && window.__km3d.isActive()) {
+                window.__km3d.onFocusChange(hoveredNotePath || selectedNotePath);
+                return;
+            }
+            const arcsEl = document.getElementById('km-hover-arcs');
+            if (!arcsEl) return;
+            const targetPath = hoveredNotePath || selectedNotePath;
+            if (!targetPath || !plotEl || !plotEl._fullLayout || !plotEl._fullLayout.xaxis || !plotEl._fullLayout.yaxis) {
+                arcsEl.innerHTML = '';
+                return;
+            }
+            const normTarget = normalizePath(targetPath);
+            const origin = PATH_COORD_MAP.get(normTarget);
+            if (!origin) {
+                arcsEl.innerHTML = '';
+                return;
+            }
+            const curKey = (document.getElementById('style-select') ? document.getElementById('style-select').value : null) || INITIAL_STYLE;
+            const curTheme = THEMES_DATA[curKey] || THEMES_DATA['shanshui'];
+            const visibleSet = getVisiblePathSet(plotEl);
+            const outSet = ADJACENCY_OUT.get(normTarget) || new Set();
+            const inSet = ADJACENCY_IN.get(normTarget) || new Set();
+            const allSet = new Set();
+            outSet.forEach(function(p) { allSet.add(p); });
+            inSet.forEach(function(p) { allSet.add(p); });
+
+            const pairs = [];
+            allSet.forEach(function(other) {
+                if (visibleSet && !visibleSet.has(other)) return;
+                const p2 = PATH_COORD_MAP.get(other);
+                if (!p2) return;
+                const isOut = outSet.has(other);
+                const isIn = inSet.has(other);
+                const kind = (isOut && isIn) ? 'bi' : (isOut ? 'out' : 'in');
+                pairs.push({ p2: p2, kind: kind });
+            });
+            if (pairs.length === 0) {
+                arcsEl.innerHTML = '';
+                return;
+            }
+            const densityRatio = pairs.length <= 20 ? 0 : Math.min(1, (pairs.length - 20) / 140);
+            const baseWidth = Number((1.75 - densityRatio * 0.6).toFixed(2));
+            const biWidth = Number((2.05 - densityRatio * 0.7).toFixed(2));
+            const colors = getFocusLinkColors(curTheme, densityRatio);
+            const xa = plotEl._fullLayout.xaxis;
+            const ya = plotEl._fullLayout.yaxis;
+            const parts = [];
+            for (let i = 0; i < pairs.length; i++) {
+                const pair = pairs[i];
+                const ax = [];
+                const ay = [];
+                if (pair.kind === 'in') {
+                    appendQuadraticArc(ax, ay, pair.p2, origin, 12);
+                } else {
+                    appendQuadraticArc(ax, ay, origin, pair.p2, 12);
+                }
+                let d = '';
+                let penDown = false;
+                for (let k = 0; k < ax.length; k++) {
+                    if (ax[k] === null) {
+                        penDown = false;
+                        continue;
+                    }
+                    const px = xa._offset + xa.d2p(ax[k]);
+                    const py = ya._offset + ya.d2p(ay[k]);
+                    if (isNaN(px) || isNaN(py)) {
+                        penDown = false;
+                        continue;
+                    }
+                    if (!penDown) {
+                        d += 'M' + px.toFixed(1) + ',' + py.toFixed(1);
+                        penDown = true;
+                    } else {
+                        d += 'L' + px.toFixed(1) + ',' + py.toFixed(1);
+                    }
+                }
+                if (d) {
+                    const stroke = pair.kind === 'bi' ? colors.bi : (pair.kind === 'out' ? colors.out : colors.in);
+                    const sw = pair.kind === 'bi' ? biWidth : baseWidth;
+                    parts.push('<path d="' + d + '" fill="none" stroke="' + stroke + '" stroke-width="' + sw + '" stroke-linecap="round" />');
+                }
+            }
+            arcsEl.innerHTML = parts.join('');
+        }
+
+        let currentDensityGrid = INITIAL_DENSITY_GRID;
+
+        function parseCssColor(str) {
+            const raw = String(str || '').trim();
+            const lower = raw.toLowerCase();
+            if (lower.indexOf('rgb') === 0) {
+                const openIdx = raw.indexOf('(');
+                const closeIdx = raw.indexOf(')');
+                if (openIdx !== -1 && closeIdx > openIdx) {
+                    const parts = raw.slice(openIdx + 1, closeIdx).split(',');
+                    if (parts.length >= 3) {
+                        const r = parseFloat(parts[0]);
+                        const g = parseFloat(parts[1]);
+                        const b = parseFloat(parts[2]);
+                        const a = parts.length >= 4 ? parseFloat(parts[3]) : 1;
+                        if (!isNaN(r) && !isNaN(g) && !isNaN(b)) {
+                            return [r, g, b, isNaN(a) ? 1 : a];
+                        }
+                    }
+                }
+            }
+            const hex = raw.replace('#', '');
+            const norm = hex.length === 3 ? hex.split('').map(function(c) { return c + c; }).join('') : hex;
+            if (norm.length === 6) {
+                const r = parseInt(norm.slice(0, 2), 16);
+                const g = parseInt(norm.slice(2, 4), 16);
+                const b = parseInt(norm.slice(4, 6), 16);
+                if (!isNaN(r) && !isNaN(g) && !isNaN(b)) {
+                    return [r, g, b, 1];
+                }
+            }
+            return [200, 200, 200, 1];
+        }
+
+        function sampleColorscale(scale, val) {
+            const t = Math.max(0, Math.min(1, val));
+            if (!scale || scale.length === 0) return [200, 200, 200, 1];
+            if (t <= scale[0][0]) return parseCssColor(scale[0][1]);
+            for (let i = 1; i < scale.length; i++) {
+                const prev = scale[i - 1];
+                const curr = scale[i];
+                if (t <= curr[0]) {
+                    const span = (curr[0] - prev[0]) || 1;
+                    const f = (t - prev[0]) / span;
+                    const c0 = parseCssColor(prev[1]);
+                    const c1 = parseCssColor(curr[1]);
+                    return [
+                        c0[0] + (c1[0] - c0[0]) * f,
+                        c0[1] + (c1[1] - c0[1]) * f,
+                        c0[2] + (c1[2] - c0[2]) * f,
+                        c0[3] + (c1[3] - c0[3]) * f
+                    ];
+                }
+            }
+            return parseCssColor(scale[scale.length - 1][1]);
+        }
+
+        function sampleGridBilinear(grid, u, v) {
+            const gh = grid.length;
+            const gw = grid[0].length;
+            const gx = Math.max(0, Math.min(gw - 1, u * (gw - 1)));
+            const gy = Math.max(0, Math.min(gh - 1, v * (gh - 1)));
+            const x0 = Math.floor(gx);
+            const y0 = Math.floor(gy);
+            const x1 = Math.min(gw - 1, x0 + 1);
+            const y1 = Math.min(gh - 1, y0 + 1);
+            const fx = gx - x0;
+            const fy = gy - y0;
+            const v00 = grid[y0][x0] || 0;
+            const v10 = grid[y0][x1] || 0;
+            const v01 = grid[y1][x0] || 0;
+            const v11 = grid[y1][x1] || 0;
+            const top = v00 + (v10 - v00) * fx;
+            const bot = v01 + (v11 - v01) * fx;
+            return top + (bot - top) * fy;
+        }
+
+        function smoothstep(edge0, edge1, x) {
+            const t = Math.max(0, Math.min(1, (x - edge0) / ((edge1 - edge0) || 1)));
+            return t * t * (3 - 2 * t);
+        }
+
+        function renderHillshadeDataUrl(grid, theme) {
+            if (!grid || grid.length < 3 || !grid[0] || grid[0].length < 3) return null;
+            const size = 280;
+            const canvas = document.createElement('canvas');
+            canvas.width = size;
+            canvas.height = size;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) return null;
+            const img = ctx.createImageData(size, size);
+            const data = img.data;
+            const field = new Float32Array(size * size);
+            for (let py = 0; py < size; py++) {
+                const v = 1 - py / (size - 1);
+                for (let px = 0; px < size; px++) {
+                    const u = px / (size - 1);
+                    field[py * size + px] = sampleGridBilinear(grid, u, v);
+                }
+            }
+            const bg = parseCssColor(theme.bg_color);
+            const az = (315 * Math.PI) / 180;
+            const alt = (45 * Math.PI) / 180;
+            const lx = Math.cos(alt) * Math.sin(az);
+            const ly = Math.cos(alt) * Math.cos(az);
+            const lz = Math.sin(alt);
+            const zScale = 16.0;
+            const strength = theme.hillshade_strength || 0.28;
+            const neutral = lz;
+            const maxShade = theme.is_dark ? 0.34 : 0.26;
+            const isDark = !!theme.is_dark;
+
+            for (let py = 0; py < size; py++) {
+                const ym = Math.max(0, py - 1);
+                const yp = Math.min(size - 1, py + 1);
+                for (let px = 0; px < size; px++) {
+                    const xm = Math.max(0, px - 1);
+                    const xp = Math.min(size - 1, px + 1);
+                    const z = field[py * size + px];
+                    const idx = (py * size + px) * 4;
+                    if (z < 0.008) {
+                        data[idx] = bg[0];
+                        data[idx + 1] = bg[1];
+                        data[idx + 2] = bg[2];
+                        data[idx + 3] = 0;
+                        continue;
+                    }
+                    const tl = field[ym * size + xm];
+                    const tc = field[ym * size + px];
+                    const tr = field[ym * size + xp];
+                    const ml = field[py * size + xm];
+                    const mr = field[py * size + xp];
+                    const bl = field[yp * size + xm];
+                    const bc = field[yp * size + px];
+                    const br = field[yp * size + xp];
+                    const dzdx = ((tr + 2 * mr + br) - (tl + 2 * ml + bl)) * 0.125 * zScale;
+                    const dzdy = ((bl + 2 * bc + br) - (tl + 2 * tc + tr)) * 0.125 * zScale;
+                    const invLen = 1 / Math.sqrt(dzdx * dzdx + dzdy * dzdy + 1);
+                    const nx = -dzdx * invLen;
+                    const ny = dzdy * invLen;
+                    const nz = invLen;
+                    const dot = nx * lx + ny * ly + nz * lz;
+                    const mask = smoothstep(0.02, 0.16, z);
+                    const shadeDelta = Math.max(-maxShade, Math.min(maxShade, (dot - neutral) * (isDark ? 1.45 : 1.15) * strength * 2.2 * mask));
+                    const c = sampleColorscale(theme.plotly_colorscale, z);
+                    const alpha = Math.max(0, Math.min(1, c[3]));
+                    const edgeFade = smoothstep(0.008, 0.1, z);
+                    let r = c[0];
+                    let g = c[1];
+                    let b = c[2];
+                    if (shadeDelta >= 0) {
+                        const lift = isDark ? shadeDelta * 1.1 : shadeDelta * 0.85;
+                        r = r + (255 - r) * lift;
+                        g = g + (255 - g) * lift;
+                        b = b + (255 - b) * lift;
+                    } else {
+                        const dim = -shadeDelta * (isDark ? 1.0 : 0.92);
+                        r = r * (1 - dim);
+                        g = g * (1 - dim);
+                        b = b * (1 - dim);
+                    }
+                    const outAlpha = Math.max(0, Math.min(1, alpha * edgeFade));
+                    data[idx] = Math.max(0, Math.min(255, Math.round(r)));
+                    data[idx + 1] = Math.max(0, Math.min(255, Math.round(g)));
+                    data[idx + 2] = Math.max(0, Math.min(255, Math.round(b)));
+                    data[idx + 3] = Math.max(0, Math.min(255, Math.round(outAlpha * 255)));
+                }
+            }
+            ctx.putImageData(img, 0, 0);
+            return canvas.toDataURL('image/png');
+        }
+
+        function buildHillshadeImageLayout(grid, theme) {
+            const url = renderHillshadeDataUrl(grid, theme);
+            if (!url) return [];
+            const bMin = GRID_BOUNDS[0];
+            const bMax = GRID_BOUNDS[1];
+            return [{
+                source: url,
+                xref: 'x',
+                yref: 'y',
+                x: bMin,
+                y: bMax,
+                sizex: bMax - bMin,
+                sizey: bMax - bMin,
+                sizing: 'stretch',
+                opacity: 1,
+                layer: 'below'
+            }];
+        }
+
+        function updateContourTracesStyle(plotEl, theme) {
+            const minorStep = 1 / Math.max(8, theme.contour_levels || 24);
+            const majorStep = minorStep * Math.max(2, theme.major_contour_every || 5);
+            const minorIdx = plotEl.data.findIndex(function(t) { return t.name === '__minor_contours__'; });
+            const majorIdx = plotEl.data.findIndex(function(t) { return t.name === '__major_contours__'; });
+            if (minorIdx !== -1) {
+                plotEl.data[minorIdx].contours = { coloring: 'none', showlines: true, start: minorStep, end: 1.0, size: minorStep };
+                plotEl.data[minorIdx].line = { width: theme.minor_contour_width || 0.42, color: 'rgba(' + theme.contour_line_rgb + ', ' + (theme.minor_contour_alpha || 0.14) + ')', smoothing: 0.85 };
+            }
+            if (majorIdx !== -1) {
+                plotEl.data[majorIdx].contours = { coloring: 'none', showlines: true, start: majorStep, end: 1.0, size: majorStep };
+                plotEl.data[majorIdx].line = { width: theme.major_contour_width || 0.95, color: 'rgba(' + theme.contour_line_rgb + ', ' + (theme.major_contour_alpha || 0.38) + ')', smoothing: 0.85 };
+            }
+        }
+
+        function syncThemeCssVars(theme) {
+            const root = document.documentElement;
+            const darkFlag = theme.is_dark ? 'true' : 'false';
+            root.setAttribute('data-theme', theme.id);
+            root.setAttribute('data-dark', darkFlag);
+            document.body.setAttribute('data-theme', theme.id);
+            document.body.setAttribute('data-dark', darkFlag);
+            const vars = theme.css_vars || {};
+            Object.keys(vars).forEach(function(key) {
+                root.style.setProperty(key, vars[key]);
+            });
         }
 
         function buildWikilinksTrace(activePathSet) {
@@ -1194,10 +1186,10 @@ export class HtmlMapGenerator {
                 const p1 = PATH_COORD_MAP.get(normS);
                 const p2 = PATH_COORD_MAP.get(normT);
                 if (p1 && p2) {
-                    x.push(p1.x, p2.x, null);
-                    y.push(p1.y, p2.y, null);
+                    appendQuadraticArc(x, y, p1, p2, 8);
                 }
             }
+            const hasFocus = !!(hoveredNotePath || selectedNotePath);
             return {
                 name: '__wikilinks_network__',
                 type: 'scatter',
@@ -1205,8 +1197,8 @@ export class HtmlMapGenerator {
                 x: x,
                 y: y,
                 line: {
-                    color: getWikilinksLineColor(curTheme),
-                    width: 0.8
+                    color: getWikilinksLineColor(curTheme, hasFocus),
+                    width: 0.75
                 },
                 hoverinfo: 'none',
                 showlegend: false
@@ -1220,19 +1212,10 @@ export class HtmlMapGenerator {
 
             const curKey = (document.getElementById('style-select') ? document.getElementById('style-select').value : null) || INITIAL_STYLE;
             const curTheme = THEMES_DATA[curKey] || THEMES_DATA['shanshui'];
-            const isDark = ['#050505', '#040208', '#0A192F', '#111111'].includes(curTheme.bg_color);
 
             const btn = document.getElementById('wikilinks-toggle-btn');
             if (btn) {
-                if (isWikilinksVisible) {
-                    btn.style.color = curTheme.accent_color;
-                    btn.style.background = curTheme.accent_color + '22';
-                    btn.setAttribute('aria-pressed', 'true');
-                } else {
-                    btn.style.color = isDark ? '#FFFFFF' : curTheme.ink_color;
-                    btn.style.background = 'transparent';
-                    btn.setAttribute('aria-pressed', 'false');
-                }
+                btn.setAttribute('aria-pressed', isWikilinksVisible ? 'true' : 'false');
             }
 
             const existingIdx = plotEl.data.findIndex(function(t) { return t.name === '__wikilinks_network__'; });
@@ -1262,110 +1245,700 @@ export class HtmlMapGenerator {
                     Plotly.deleteTraces(plotEl, existingIdx);
                 }
             }
+            if (window.__km3d && window.__km3d.isActive()) {
+                window.__km3d.onWikilinksToggle(isWikilinksVisible);
+            }
+        }
+
+        let peakBadgeNodes = [];
+        let peakVisibleFlags = PEAKS_DATA.map(function() { return true; });
+        let peakSizeCache = [];
+        let peakFocusRaf = null;
+        let peakPositionRaf = null;
+
+        function escapeBadgeHtml(str) {
+            return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        }
+
+        function findSearchMatchPercent(normPath) {
+            if (!window.__kmHost || typeof window.__kmHost.getSearchResults !== 'function') return null;
+            const results = window.__kmHost.getSearchResults();
+            if (!Array.isArray(results) || results.length === 0) return null;
+            for (let i = 0; i < results.length; i++) {
+                if (normalizePath(results[i].path) === normPath) {
+                    return typeof results[i].similarityPercent === 'number' ? results[i].similarityPercent : null;
+                }
+            }
+            return null;
+        }
+
+        function positionNodeHoverCard(sx, sy) {
+            const ring = document.getElementById('km-node-hover-ring');
+            const tip = document.getElementById('km-node-hover-tooltip');
+            if (ring) {
+                ring.style.transform = 'translate3d(' + sx.toFixed(1) + 'px, ' + sy.toFixed(1) + 'px, 0)';
+                ring.classList.add('is-visible');
+            }
+            const stage = document.getElementById('main-stage');
+            if (tip && stage) {
+                const rect = stage.getBoundingClientRect();
+                const ttW = tip.offsetWidth || 200;
+                const ttH = tip.offsetHeight || 68;
+                const maxLeft = Math.max(12, rect.width - ttW - 12);
+                const left = Math.max(12, Math.min(maxLeft, sx - ttW * 0.5));
+                let top = sy - ttH - 14;
+                if (top < 64) {
+                    top = Math.min(Math.max(12, rect.height - ttH - 12), sy + 18);
+                }
+                tip.style.transform = 'translate3d(' + Math.round(left) + 'px, ' + Math.round(top) + 'px, 0)';
+                tip.classList.add('is-visible');
+            }
+        }
+
+        function showNodeHoverCard(pt, sx, sy, theme, matchPct) {
+            if (!pt) return;
+            const curTheme = theme || (THEMES_DATA[INITIAL_STYLE] || THEMES_DATA['shanshui']);
+            const tip = document.getElementById('km-node-hover-tooltip');
+            if (tip) {
+                const normPath = normalizePath(pt.path);
+                const folderName = pt.folder || '/';
+                const fIdx = UNIQUE_FOLDERS.indexOf(folderName);
+                const palette = curTheme.scatter_palette || ['#4A90E2'];
+                const dotColor = palette[(fIdx >= 0 ? fIdx : 0) % palette.length];
+                const cluster = CLUSTERS_DATA.find(function(c) { return c.id === pt.clusterId; });
+                const domainLabel = cluster && cluster.domain ? cluster.domain : '';
+                const outSet = ADJACENCY_OUT.get(normPath) || new Set();
+                const inSet = ADJACENCY_IN.get(normPath) || new Set();
+                const uniqueLinks = new Set();
+                outSet.forEach(function(p) { uniqueLinks.add(p); });
+                inSet.forEach(function(p) { uniqueLinks.add(p); });
+                const linkCount = uniqueLinks.size;
+                const simPct = typeof matchPct === 'number' ? matchPct : findSearchMatchPercent(normPath);
+                const metaParts = [
+                    '<span class="km-node-tt-dot" style="background:' + dotColor + ';"></span>',
+                    '<span>' + escapeBadgeHtml(folderName) + '</span>'
+                ];
+                if (domainLabel) {
+                    metaParts.push('<span>·</span><span>' + escapeBadgeHtml(domainLabel) + '</span>');
+                }
+                if (linkCount > 0) {
+                    metaParts.push('<span class="km-node-tt-links">' + linkCount + (IS_ZH ? ' 双链' : ' links') + '</span>');
+                }
+                if (typeof simPct === 'number') {
+                    metaParts.push('<span class="km-node-tt-match">' + simPct + '%' + (IS_ZH ? ' 匹配' : ' match') + '</span>');
+                }
+                const hint = IS_ZH ? '点击在 Obsidian 中打开' : 'CLICK TO OPEN IN OBSIDIAN';
+                tip.innerHTML =
+                    '<div class="km-node-tt-title">' + escapeBadgeHtml(pt.title || pt.path) + '</div>' +
+                    '<div class="km-node-tt-meta">' + metaParts.join('') + '</div>' +
+                    '<div class="km-node-tt-hint">' + hint + '</div>';
+            }
+            positionNodeHoverCard(sx, sy);
+        }
+
+        function hideNodeHoverCard() {
+            const tip = document.getElementById('km-node-hover-tooltip');
+            if (tip) tip.classList.remove('is-visible');
+            const ring = document.getElementById('km-node-hover-ring');
+            if (ring) ring.classList.remove('is-visible');
+            const plotEl = document.getElementById('map-plot');
+            if (plotEl) plotEl.classList.remove('is-hovering-note');
+        }
+
+        function buildPeakBadgeInner(theme, marker, label) {
+            const badgeType = theme.peak_badge_type || 'stamp';
+            const safeMarker = escapeBadgeHtml(marker);
+            const safeLabel = escapeBadgeHtml(label);
+            if (badgeType === 'star') {
+                return "<span class='km-peak-marker'>✦ " + safeMarker + "</span><span class='km-peak-label'>" + safeLabel + "</span>";
+            }
+            if (badgeType === 'hud_dot') {
+                return "<span class='km-peak-marker'><span class='km-peak-dot'></span><span>" + safeMarker + "</span></span><span class='km-peak-label'>" + safeLabel.toUpperCase() + "</span>";
+            }
+            if (badgeType === 'swiss_box' || badgeType === 'crosshair') {
+                return "<span class='km-peak-marker'>" + safeMarker + "</span><span class='km-peak-label'>" + safeLabel.toUpperCase() + "</span>";
+            }
+            return "<span class='km-peak-marker'>" + safeMarker + "</span><span class='km-peak-label'>" + safeLabel + "</span>";
+        }
+
+        function smoothZoomToPeak(clusterIdx) {
+            const plotEl = document.getElementById('map-plot');
+            const cluster = CLUSTERS_DATA[clusterIdx];
+            if (!plotEl || !cluster || !plotEl._fullLayout) return;
+            if (peakFocusRaf) {
+                cancelAnimationFrame(peakFocusRaf);
+                peakFocusRaf = null;
+            }
+            const curX = plotEl._fullLayout.xaxis.range.slice();
+            const curY = plotEl._fullLayout.yaxis.range.slice();
+            const notes = ALL_POINTS.filter(function(p) { return p.clusterId === cluster.id; });
+            let span = 0.34;
+            if (notes.length >= 4) {
+                let maxDist = 0;
+                for (let i = 0; i < notes.length; i++) {
+                    const dx = Math.abs(notes[i].x - cluster.x);
+                    const dy = Math.abs(notes[i].y - cluster.y);
+                    const d = Math.max(dx, dy);
+                    if (d > maxDist) maxDist = d;
+                }
+                span = Math.max(0.24, Math.min(0.46, maxDist * 1.45));
+            }
+            const targetX = [cluster.x - span, cluster.x + span];
+            const targetY = [cluster.y - span * 0.78, cluster.y + span * 0.78];
+            const startTs = performance.now();
+            const duration = 420;
+            function step(now) {
+                const rawT = Math.min(1, (now - startTs) / duration);
+                const ease = 1 - Math.pow(1 - rawT, 3);
+                const nx0 = curX[0] + (targetX[0] - curX[0]) * ease;
+                const nx1 = curX[1] + (targetX[1] - curX[1]) * ease;
+                const ny0 = curY[0] + (targetY[0] - curY[0]) * ease;
+                const ny1 = curY[1] + (targetY[1] - curY[1]) * ease;
+                Plotly.relayout(plotEl, { 'xaxis.range': [nx0, nx1], 'yaxis.range': [ny0, ny1] });
+                if (rawT < 1) {
+                    peakFocusRaf = requestAnimationFrame(step);
+                } else {
+                    peakFocusRaf = null;
+                }
+            }
+            peakFocusRaf = requestAnimationFrame(step);
+        }
+
+        function ensurePeakBadges(theme) {
+            const layer = document.getElementById('peak-badges-layer');
+            if (!layer) return;
+            const markers = theme.peak_markers || ['I', 'II', 'III', 'IV', 'V'];
+            const badgeType = theme.peak_badge_type || 'stamp';
+            if (peakBadgeNodes.length !== PEAKS_DATA.length) {
+                layer.innerHTML = '';
+                peakBadgeNodes = [];
+                for (let i = 0; i < PEAKS_DATA.length; i++) {
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.className = 'km-peak-badge';
+                    btn.setAttribute('data-peak-idx', String(i));
+                    btn.addEventListener('click', (function(idx) {
+                        return function(e) {
+                            e.stopPropagation();
+                            if (typeof window.__kmFocusPeak === 'function') {
+                                window.__kmFocusPeak(idx);
+                            } else {
+                                smoothZoomToPeak(idx);
+                            }
+                        };
+                    })(i));
+                    layer.appendChild(btn);
+                    peakBadgeNodes.push(btn);
+                }
+            }
+            for (let i = 0; i < peakBadgeNodes.length; i++) {
+                const node = peakBadgeNodes[i];
+                const marker = markers[i % markers.length];
+                const label = THEMES_LABELS[i] || ('PEAK ' + (i + 1));
+                node.setAttribute('data-badge-type', badgeType);
+                node.style.fontFamily = theme.font_family_web;
+                node.innerHTML = buildPeakBadgeInner(theme, marker, label);
+                node.classList.toggle('is-hidden', !peakVisibleFlags[i]);
+            }
+            peakSizeCache = peakBadgeNodes.map(function(node) {
+                const rect = node.getBoundingClientRect();
+                return { w: Math.max(64, rect.width || 96), h: Math.max(24, rect.height || 28) };
+            });
+            schedulePeakPositionUpdate();
+        }
+
+        function get2DPeakAnchors(plotEl) {
+            if (!plotEl || !plotEl._fullLayout || !plotEl._fullLayout.xaxis || !plotEl._fullLayout.yaxis) return [];
+            const xa = plotEl._fullLayout.xaxis;
+            const ya = plotEl._fullLayout.yaxis;
+            const anchors = [];
+            for (let i = 0; i < PEAKS_DATA.length; i++) {
+                const p = PEAKS_DATA[i];
+                anchors.push({
+                    idx: i,
+                    ax: xa._offset + xa.d2p(p.x),
+                    ay: ya._offset + ya.d2p(p.y),
+                    visible: !!peakVisibleFlags[i]
+                });
+            }
+            return anchors;
+        }
+
+        function layoutPeakBadgesFromAnchors(anchors) {
+            const layer = document.getElementById('peak-badges-layer');
+            const leaders = document.getElementById('peak-leaders-layer');
+            if (!layer || !leaders || peakBadgeNodes.length === 0) return;
+            const vw = layer.clientWidth || window.innerWidth;
+            const vh = layer.clientHeight || window.innerHeight;
+            const marginX = 16;
+            const marginTop = vw <= 1020 ? 114 : 64;
+            const marginBottom = 74;
+            const padX = 14;
+            const padY = 12;
+
+            const items = [];
+            for (let i = 0; i < anchors.length; i++) {
+                const a = anchors[i];
+                const node = peakBadgeNodes[a.idx];
+                if (!node) continue;
+                const inside = a.visible && a.ax >= -40 && a.ax <= vw + 40 && a.ay >= -40 && a.ay <= vh + 40;
+                if (!inside) {
+                    node.classList.add('is-offscreen');
+                    continue;
+                }
+                node.classList.remove('is-offscreen');
+                const sz = peakSizeCache[a.idx] || { w: 100, h: 28 };
+                const baseOffsetY = -Math.max(20, sz.h * 0.85);
+                const cx = Math.max(marginX + sz.w / 2, Math.min(vw - marginX - sz.w / 2, a.ax));
+                const cy = Math.max(marginTop + sz.h / 2, Math.min(vh - marginBottom - sz.h / 2, a.ay + baseOffsetY));
+                items.push({
+                    idx: a.idx,
+                    node: node,
+                    ax: a.ax,
+                    ay: a.ay,
+                    baseX: cx,
+                    baseY: cy,
+                    cx: cx,
+                    cy: cy,
+                    w: sz.w,
+                    h: sz.h
+                });
+            }
+
+            for (let iter = 0; iter < 18; iter++) {
+                for (let i = 0; i < items.length; i++) {
+                    for (let j = i + 1; j < items.length; j++) {
+                        const a = items[i];
+                        const b = items[j];
+                        const overlapX = (a.w + b.w) * 0.5 + padX - Math.abs(a.cx - b.cx);
+                        const overlapY = (a.h + b.h) * 0.5 + padY - Math.abs(a.cy - b.cy);
+                        if (overlapX > 0 && overlapY > 0) {
+                            if (overlapY <= overlapX * 1.15) {
+                                const dirY = a.cy <= b.cy ? -1 : 1;
+                                const shift = overlapY * 0.54;
+                                a.cy += dirY * shift;
+                                b.cy -= dirY * shift;
+                            } else {
+                                const dirX = a.cx <= b.cx ? -1 : 1;
+                                const shift = overlapX * 0.54;
+                                a.cx += dirX * shift;
+                                b.cx -= dirX * shift;
+                            }
+                        }
+                    }
+                }
+                if (searchRankBoxesCache.length > 0) {
+                    const rankPadX = 8;
+                    const rankPadY = 6;
+                    for (let i = 0; i < items.length; i++) {
+                        const it = items[i];
+                        for (let k = 0; k < searchRankBoxesCache.length; k++) {
+                            const rb = searchRankBoxesCache[k];
+                            const overlapX = (it.w + rb.w) * 0.5 + rankPadX - Math.abs(it.cx - rb.cx);
+                            const overlapY = (it.h + rb.h) * 0.5 + rankPadY - Math.abs(it.cy - rb.cy);
+                            if (overlapX > 0 && overlapY > 0) {
+                                if (overlapY <= overlapX * 1.2) {
+                                    const dirY = it.cy <= rb.cy ? -1 : 1;
+                                    it.cy += dirY * overlapY;
+                                } else {
+                                    const dirX = it.cx <= rb.cx ? -1 : 1;
+                                    it.cx += dirX * overlapX;
+                                }
+                            }
+                        }
+                    }
+                }
+                for (let i = 0; i < items.length; i++) {
+                    const it = items[i];
+                    it.cx += (it.baseX - it.cx) * 0.06;
+                    it.cy += (it.baseY - it.cy) * 0.06;
+                    it.cx = Math.max(marginX + it.w / 2, Math.min(vw - marginX - it.w / 2, it.cx));
+                    it.cy = Math.max(marginTop + it.h / 2, Math.min(vh - marginBottom - it.h / 2, it.cy));
+                }
+            }
+
+            const curKey = (document.getElementById('style-select') ? document.getElementById('style-select').value : null) || INITIAL_STYLE;
+            const curTheme = THEMES_DATA[curKey] || THEMES_DATA['shanshui'];
+            const leaderColor = curTheme.is_dark ? 'rgba(226, 241, 255, 0.42)' : 'rgba(28, 35, 33, 0.34)';
+            const dotColor = curTheme.accent_color || leaderColor;
+            const leaderParts = [];
+
+            for (let i = 0; i < items.length; i++) {
+                const it = items[i];
+                const tx = Math.round(it.cx - it.w / 2);
+                const ty = Math.round(it.cy - it.h / 2);
+                it.node.style.transform = 'translate3d(' + tx + 'px, ' + ty + 'px, 0)';
+                it.node.style.opacity = '1';
+                it.node.style.pointerEvents = 'auto';
+
+                const dist = Math.hypot(it.cx - it.ax, it.cy - it.ay);
+                if (dist > 34) {
+                    const attachX = Math.max(tx + 8, Math.min(tx + it.w - 8, it.ax));
+                    const attachY = it.cy < it.ay ? ty + it.h : ty;
+                    leaderParts.push(
+                        '<line x1="' + it.ax.toFixed(1) + '" y1="' + it.ay.toFixed(1) + '" x2="' + attachX.toFixed(1) + '" y2="' + attachY.toFixed(1) + '" stroke="' + leaderColor + '" stroke-width="1" stroke-dasharray="2.5 3" />' +
+                        '<circle cx="' + it.ax.toFixed(1) + '" cy="' + it.ay.toFixed(1) + '" r="2.6" fill="' + dotColor + '" opacity="0.82" />'
+                    );
+                }
+            }
+            leaders.innerHTML = leaderParts.join('');
+        }
+
+        function updatePeakPositionsNow() {
+            peakPositionRaf = null;
+            updateSearchRankPositionsNow();
+            if (typeof window.__kmProjectPeakAnchors === 'function') {
+                const customAnchors = window.__kmProjectPeakAnchors(peakVisibleFlags);
+                if (customAnchors) {
+                    layoutPeakBadgesFromAnchors(customAnchors);
+                    return;
+                }
+            }
+            const plotEl = document.getElementById('map-plot');
+            layoutPeakBadgesFromAnchors(get2DPeakAnchors(plotEl));
+        }
+
+        function schedulePeakPositionUpdate() {
+            if (peakPositionRaf !== null) return;
+            peakPositionRaf = requestAnimationFrame(updatePeakPositionsNow);
+        }
+
+        function updatePeakBadgesVisibility(activePoints) {
+            if (!activePoints) {
+                peakVisibleFlags = PEAKS_DATA.map(function() { return true; });
+            } else {
+                const counts = new Map();
+                for (let i = 0; i < activePoints.length; i++) {
+                    const cid = activePoints[i].clusterId;
+                    counts.set(cid, (counts.get(cid) || 0) + 1);
+                }
+                peakVisibleFlags = CLUSTERS_DATA.map(function(c) {
+                    return (counts.get(c.id) || 0) >= 2;
+                });
+            }
+            for (let i = 0; i < peakBadgeNodes.length; i++) {
+                peakBadgeNodes[i].classList.toggle('is-hidden', !peakVisibleFlags[i]);
+            }
+            schedulePeakPositionUpdate();
+        }
+
+        window.__kmRenderPeakBadges = ensurePeakBadges;
+        window.__kmUpdatePeakVisibility = updatePeakBadgesVisibility;
+        window.__kmSchedulePeakUpdate = schedulePeakPositionUpdate;
+
+        let searchRankResults = [];
+        let searchRankNodes = [];
+        let searchRankSelectedIndex = 0;
+        let searchRankBoxesCache = [];
+
+        function getFilteredSearchEntries() {
+            if (!Array.isArray(searchRankResults) || searchRankResults.length === 0) return [];
+            const plotEl = document.getElementById('map-plot');
+            const visiblePathSet = getVisiblePathSet(plotEl);
+            const entries = [];
+            for (let i = 0; i < searchRankResults.length; i++) {
+                const r = searchRankResults[i];
+                if (!r || !r.path) continue;
+                const normPath = normalizePath(r.path);
+                if (visiblePathSet && !visiblePathSet.has(normPath)) continue;
+                entries.push({ result: r, index: i, normPath: normPath });
+            }
+            return entries;
+        }
+
+        function projectSearchRankPoint(x, y) {
+            if (window.__km3d && window.__km3d.isActive()) {
+                if (typeof window.__km3d.projectDataPoint !== 'function') return null;
+                return window.__km3d.projectDataPoint(x, y);
+            }
+            const plotEl = document.getElementById('map-plot');
+            if (!plotEl || !plotEl._fullLayout || !plotEl._fullLayout.xaxis || !plotEl._fullLayout.yaxis) {
+                return null;
+            }
+            const xa = plotEl._fullLayout.xaxis;
+            const ya = plotEl._fullLayout.yaxis;
+            const sx = xa._offset + xa.d2p(x);
+            const sy = ya._offset + ya.d2p(y);
+            if (isNaN(sx) || isNaN(sy)) return null;
+            const layer = document.getElementById('search-rank-layer');
+            const vw = (layer && layer.clientWidth) ? layer.clientWidth : window.innerWidth;
+            const vh = (layer && layer.clientHeight) ? layer.clientHeight : window.innerHeight;
+            const inside = sx >= -24 && sx <= vw + 24 && sy >= -24 && sy <= vh + 24;
+            return { sx: sx, sy: sy, inside: inside };
+        }
+
+        function updateSearchSpotlight2D(plotEl) {
+            if (!plotEl || !plotEl.data) return;
+            const existingIdx = plotEl.data.findIndex(function(t) { return t.name === '__search_spotlight__'; });
+            if (existingIdx === -1) return;
+            const curKey = (document.getElementById('style-select') ? document.getElementById('style-select').value : null) || INITIAL_STYLE;
+            const curTheme = THEMES_DATA[curKey] || THEMES_DATA['shanshui'];
+            const accentColor = curTheme.accent_color || '#D9534F';
+            const entries = getFilteredSearchEntries();
+            Plotly.restyle(plotEl, {
+                x: [entries.map(function(e) { return e.result.x; })],
+                y: [entries.map(function(e) { return e.result.y; })],
+                customdata: [entries.map(function(e) {
+                    return 'obsidian://open?vault=' + encodeURIComponent(VAULT_NAME) + '&file=' + encodeURIComponent(e.result.path);
+                })],
+                'marker.size': [entries.map(function(e) {
+                    return e.index === searchRankSelectedIndex ? 28 : Math.max(16, Math.round((e.result.similarityPercent || 50) * 0.28));
+                })],
+                'marker.color': [accentColor],
+                'marker.opacity': [entries.map(function(e) {
+                    return e.index === searchRankSelectedIndex ? 0.56 : 0.42;
+                })],
+                'marker.line.width': [entries.map(function(e) {
+                    return e.index === searchRankSelectedIndex ? 2 : 1.5;
+                })],
+                'marker.line.color': ['#FFFFFF']
+            }, [existingIdx]);
+        }
+
+        function updateSearchRankPositionsNow() {
+            const layer = document.getElementById('search-rank-layer');
+            searchRankBoxesCache = [];
+            if (!layer || searchRankNodes.length === 0) return;
+            const plotEl = document.getElementById('map-plot');
+            const visiblePathSet = getVisiblePathSet(plotEl);
+            for (let i = 0; i < searchRankNodes.length; i++) {
+                const node = searchRankNodes[i];
+                const r = searchRankResults[i];
+                if (!r) {
+                    node.classList.add('is-offscreen');
+                    continue;
+                }
+                const normPath = normalizePath(r.path);
+                if (visiblePathSet && !visiblePathSet.has(normPath)) {
+                    node.classList.add('is-offscreen');
+                    continue;
+                }
+                const proj = projectSearchRankPoint(r.x, r.y);
+                if (!proj || !proj.inside) {
+                    node.classList.add('is-offscreen');
+                    continue;
+                }
+                node.classList.remove('is-offscreen');
+                const offsetY = i === searchRankSelectedIndex ? 15 : 13;
+                node.style.transform = 'translate3d(' + proj.sx.toFixed(1) + 'px, ' + (proj.sy + offsetY).toFixed(1) + 'px, 0) translate(-50%, 0)';
+                const labelLen = String(node.textContent || '#1').length;
+                searchRankBoxesCache.push({
+                    cx: proj.sx,
+                    cy: proj.sy + offsetY + 9.5,
+                    w: Math.max(26, labelLen * 7 + 12),
+                    h: 20
+                });
+            }
+        }
+
+        function setSelectedSearchRankIndex(idx) {
+            searchRankSelectedIndex = typeof idx === 'number' ? idx : 0;
+            for (let i = 0; i < searchRankNodes.length; i++) {
+                searchRankNodes[i].classList.toggle('is-selected', i === searchRankSelectedIndex);
+            }
+            const plotEl = document.getElementById('map-plot');
+            updateSearchSpotlight2D(plotEl);
+            schedulePeakPositionUpdate();
+        }
+
+        function clearSearchRankBadges() {
+            searchRankResults = [];
+            searchRankNodes = [];
+            searchRankSelectedIndex = 0;
+            searchRankBoxesCache = [];
+            const layer = document.getElementById('search-rank-layer');
+            if (layer) layer.innerHTML = '';
+            schedulePeakPositionUpdate();
+        }
+
+        function rebuildSearchRankBadges(results, selectedIdx) {
+            const layer = document.getElementById('search-rank-layer');
+            if (!layer) return;
+            layer.innerHTML = '';
+            searchRankNodes = [];
+            searchRankResults = Array.isArray(results) ? results.slice() : [];
+            searchRankSelectedIndex = typeof selectedIdx === 'number' ? selectedIdx : 0;
+            for (let i = 0; i < searchRankResults.length; i++) {
+                const r = searchRankResults[i];
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'km-search-rank-badge' + (i === searchRankSelectedIndex ? ' is-selected' : '');
+                btn.setAttribute('data-rank-idx', String(i));
+                btn.setAttribute('aria-label', '#' + (i + 1) + ' ' + (r.title || r.path));
+                btn.textContent = '#' + (i + 1);
+                (function(idx, entry) {
+                    const normPath = normalizePath(entry.path);
+                    btn.addEventListener('mouseenter', function() {
+                        const pt = PATH_COORD_MAP.get(normPath);
+                        if (!pt) return;
+                        const proj = projectSearchRankPoint(entry.x, entry.y);
+                        if (!proj || !proj.inside) return;
+                        const curKey = (document.getElementById('style-select') ? document.getElementById('style-select').value : null) || INITIAL_STYLE;
+                        const curTheme = THEMES_DATA[curKey] || THEMES_DATA['shanshui'];
+                        showNodeHoverCard(pt, proj.sx, proj.sy, curTheme, entry.similarityPercent);
+                        if (window.__km3d && window.__km3d.isActive()) {
+                            if (typeof window.__km3d.renderHoverArcsForNote === 'function') {
+                                window.__km3d.renderHoverArcsForNote(normPath);
+                            }
+                        } else {
+                            hoveredNotePath = normPath;
+                            updateFocusLinks(document.getElementById('map-plot'));
+                        }
+                    });
+                    btn.addEventListener('mouseleave', function() {
+                        hideNodeHoverCard();
+                        if (window.__km3d && window.__km3d.isActive()) {
+                            if (typeof window.__km3d.clearHoverArcs === 'function') {
+                                window.__km3d.clearHoverArcs();
+                            }
+                        } else if (hoveredNotePath === normPath) {
+                            hoveredNotePath = null;
+                            updateFocusLinks(document.getElementById('map-plot'));
+                        }
+                    });
+                    btn.addEventListener('click', function(e) {
+                        e.stopPropagation();
+                        setSelectedSearchRankIndex(idx);
+                        if (window.__kmHost && typeof window.__kmHost.syncSearchListSelection === 'function') {
+                            window.__kmHost.syncSearchListSelection(idx);
+                        }
+                        if (window.__kmHost && typeof window.__kmHost.locateNote === 'function') {
+                            window.__kmHost.locateNote(entry.path);
+                        }
+                    });
+                    btn.addEventListener('dblclick', function(e) {
+                        e.stopPropagation();
+                        const url = 'obsidian://open?vault=' + encodeURIComponent(VAULT_NAME) + '&file=' + encodeURIComponent(entry.path);
+                        if (window.__kmHost && typeof window.__kmHost.openNoteUrl === 'function') {
+                            window.__kmHost.openNoteUrl(url);
+                        }
+                    });
+                })(i, r);
+                layer.appendChild(btn);
+                searchRankNodes.push(btn);
+            }
+            updatePeakPositionsNow();
+        }
+
+        function buildRuntimeSwatchGradient(theme) {
+            const bg = theme.swatch_bg || theme.bg_color || '#ECE7DE';
+            const mid = theme.swatch_mid || theme.secondary_color || bg;
+            const acc = theme.swatch_accent || theme.accent_color || mid;
+            return 'linear-gradient(135deg, ' + bg + ' 0%, ' + bg + ' 38%, ' + mid + ' 38%, ' + mid + ' 72%, ' + acc + ' 72%, ' + acc + ' 100%)';
+        }
+
+        function getStyleDropdownOptions() {
+            const menuEl = document.getElementById('style-dropdown-menu');
+            if (!menuEl) return [];
+            return Array.prototype.slice.call(menuEl.querySelectorAll('.style-dropdown-option'));
+        }
+
+        function isStyleDropdownOpen() {
+            const dropdownEl = document.getElementById('style-dropdown');
+            return !!(dropdownEl && dropdownEl.classList.contains('is-open'));
+        }
+
+        function syncStyleDropdownUi(styleKey) {
+            const resolvedKey = THEMES_DATA[styleKey] ? styleKey : 'shanshui';
+            const theme = THEMES_DATA[resolvedKey] || THEMES_DATA['shanshui'];
+            const selectEl = document.getElementById('style-select');
+            if (selectEl && selectEl.value !== resolvedKey) {
+                selectEl.value = resolvedKey;
+            }
+            const swatchEl = document.getElementById('style-dropdown-swatch');
+            if (swatchEl && theme) {
+                swatchEl.style.background = buildRuntimeSwatchGradient(theme);
+            }
+            const labelEl = document.getElementById('style-dropdown-label');
+            if (labelEl && theme) {
+                labelEl.textContent = theme.display_name || theme.name || resolvedKey;
+            }
+            const options = getStyleDropdownOptions();
+            for (let i = 0; i < options.length; i++) {
+                const opt = options[i];
+                const isSelected = opt.getAttribute('data-style-key') === resolvedKey;
+                opt.classList.toggle('is-selected', isSelected);
+                opt.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+            }
+        }
+
+        function focusStyleDropdownOption(index) {
+            const options = getStyleDropdownOptions();
+            if (options.length === 0) return;
+            const targetIdx = ((index % options.length) + options.length) % options.length;
+            const opt = options[targetIdx];
+            if (opt && typeof opt.focus === 'function') {
+                opt.focus({ preventScroll: false });
+            }
+        }
+
+        function openStyleDropdown(focusTarget) {
+            const dropdownEl = document.getElementById('style-dropdown');
+            const triggerEl = document.getElementById('style-dropdown-trigger');
+            if (!dropdownEl || !triggerEl) return;
+            dropdownEl.classList.add('is-open');
+            triggerEl.setAttribute('aria-expanded', 'true');
+            const options = getStyleDropdownOptions();
+            if (options.length === 0 || focusTarget === null) return;
+            if (focusTarget === 'first') {
+                focusStyleDropdownOption(0);
+            } else if (focusTarget === 'last') {
+                focusStyleDropdownOption(options.length - 1);
+            } else {
+                let selectedIdx = options.findIndex(function(opt) {
+                    return opt.classList.contains('is-selected');
+                });
+                if (selectedIdx < 0) selectedIdx = 0;
+                focusStyleDropdownOption(selectedIdx);
+            }
+        }
+
+        function closeStyleDropdown(restoreFocus) {
+            const dropdownEl = document.getElementById('style-dropdown');
+            const triggerEl = document.getElementById('style-dropdown-trigger');
+            if (!dropdownEl || !triggerEl) return;
+            if (!dropdownEl.classList.contains('is-open')) return;
+            dropdownEl.classList.remove('is-open');
+            triggerEl.setAttribute('aria-expanded', 'false');
+            if (restoreFocus && typeof triggerEl.focus === 'function') {
+                triggerEl.focus({ preventScroll: true });
+            }
         }
 
         function applyTheme(styleKey) {
-            const theme = THEMES_DATA[styleKey] || THEMES_DATA['shanshui'];
-            const isDark = ['#050505', '#040208', '#0A192F', '#111111'].includes(theme.bg_color);
+            hideNodeHoverCard();
+            const resolvedKey = THEMES_DATA[styleKey] ? styleKey : 'shanshui';
+            const theme = THEMES_DATA[resolvedKey] || THEMES_DATA['shanshui'];
+            const isDark = !!theme.is_dark;
 
-            // 1. Update body and typography
-            document.body.style.backgroundColor = theme.bg_color;
-            document.body.style.fontFamily = theme.font_family_web;
+            syncThemeCssVars(theme);
+            syncStyleDropdownUi(resolvedKey);
 
-            // 2. Update brand typography
             const brand = document.getElementById('brand');
             const brandSub = document.getElementById('brand-sub');
             if (brand) {
                 brand.textContent = theme.brand_title_format.replace('{vault_name}', VAULT_NAME.toUpperCase());
-                brand.style.color = theme.ink_color;
                 brand.style.fontFamily = theme.font_family_web;
             }
             if (brandSub) {
                 brandSub.textContent = theme.brand_subtitle || '';
-                brandSub.style.color = theme.secondary_color || theme.ink_color;
             }
 
-            // 3. Update style switcher capsule appearance
-            const capsule = document.getElementById('style-switcher-capsule');
-            const selectEl = document.getElementById('style-select');
-            if (capsule && selectEl) {
-                capsule.style.background = isDark ? 'rgba(20, 20, 25, 0.7)' : 'rgba(255, 255, 255, 0.85)';
-                capsule.style.borderColor = isDark ? 'rgba(255, 255, 255, 0.15)' : 'rgba(0, 0, 0, 0.1)';
-                selectEl.style.color = isDark ? '#FFFFFF' : theme.ink_color;
-                const divider = capsule.querySelector('.capsule-divider');
-                if (divider) divider.style.background = isDark ? 'rgba(255, 255, 255, 0.2)' : 'rgba(0, 0, 0, 0.15)';
-                const resetBtnEl = document.getElementById('reset-view-btn');
-                if (resetBtnEl) resetBtnEl.style.color = isDark ? '#FFFFFF' : theme.ink_color;
-                const wikilinksBtnEl = document.getElementById('wikilinks-toggle-btn');
-                if (wikilinksBtnEl) {
-                    if (isWikilinksVisible) {
-                        wikilinksBtnEl.style.color = theme.accent_color;
-                        wikilinksBtnEl.style.background = theme.accent_color + '22';
-                    } else {
-                        wikilinksBtnEl.style.color = isDark ? '#FFFFFF' : theme.ink_color;
-                        wikilinksBtnEl.style.background = 'transparent';
-                    }
-                }
-            }
-
-            // Update search capsule appearance
-            const searchCapsule = document.getElementById('search-capsule');
-            const searchResultsPanel = document.getElementById('search-results-panel');
-            const searchInput = document.getElementById('search-input');
-            const searchIcon = document.querySelector('.search-icon');
-            if (searchCapsule) {
-                searchCapsule.style.background = isDark ? 'rgba(20, 20, 25, 0.75)' : 'rgba(255, 255, 255, 0.88)';
-                searchCapsule.style.borderColor = isDark ? 'rgba(255, 255, 255, 0.15)' : 'rgba(0, 0, 0, 0.12)';
-            }
-            if (searchResultsPanel) {
-                searchResultsPanel.style.background = isDark ? 'rgba(18, 18, 24, 0.92)' : 'rgba(255, 255, 255, 0.94)';
-                searchResultsPanel.style.borderColor = isDark ? 'rgba(255, 255, 255, 0.15)' : 'rgba(0, 0, 0, 0.12)';
-                searchResultsPanel.style.color = isDark ? '#E0E0E0' : theme.ink_color;
-            }
-            if (searchInput) {
-                searchInput.style.color = isDark ? '#FFFFFF' : theme.ink_color;
-            }
-            if (searchIcon) {
-                searchIcon.style.color = isDark ? '#FFFFFF' : theme.ink_color;
-            }
-
-            // 4. Update dynamic custom CSS
             const customStyleEl = document.getElementById('theme-custom-style');
             if (customStyleEl) {
-                customStyleEl.innerHTML = (theme.html_custom_css || '') + \`
-                    .stamp-box {
-                        border: 1.5px solid \${theme.accent_color};
-                        color: \${theme.accent_color};
-                        padding: 1px 4px;
-                        font-weight: bold;
-                        border-radius: 2px;
-                        background: rgba(236, 231, 222, 0.85);
-                        font-size: 10px;
-                    }
-                \`;
+                customStyleEl.innerHTML = theme.html_custom_css || '';
             }
 
-            // 5. Update Plotly Layout and Traces
             const plotEl = document.getElementById('map-plot');
             if (!plotEl || !plotEl.data) return;
 
-            const lineColor = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.08)';
-            const legendBg = isDark ? 'rgba(20, 20, 25, 0.7)' : 'rgba(245, 245, 240, 0.85)';
-            const hoverBg = isDark ? 'rgba(15, 15, 20, 0.95)' : 'rgba(255, 255, 255, 0.95)';
-            const hoverText = isDark ? '#FFFFFF' : theme.ink_color;
+            const hoverBg = isDark ? 'rgba(12, 17, 27, 0.96)' : 'rgba(255, 255, 255, 0.96)';
+            const hoverText = isDark ? '#F8FAFC' : theme.ink_color;
             const hoverBorder = isDark ? theme.accent_color : (theme.secondary_color || theme.ink_color);
 
-            // Update Layout
             plotEl.layout.paper_bgcolor = theme.bg_color;
-            plotEl.layout.plot_bgcolor = theme.bg_color;
-            if (plotEl.layout.legend) {
-                plotEl.layout.legend.bgcolor = legendBg;
-                plotEl.layout.legend.bordercolor = lineColor;
-                if (plotEl.layout.legend.font) {
-                    plotEl.layout.legend.font.color = theme.ink_color;
-                    plotEl.layout.legend.font.family = theme.font_family_web;
-                }
-            }
+            plotEl.layout.plot_bgcolor = 'rgba(0,0,0,0)';
+            plotEl.layout.images = buildHillshadeImageLayout(currentDensityGrid, theme);
             if (plotEl.layout.hoverlabel) {
                 plotEl.layout.hoverlabel.bgcolor = hoverBg;
                 plotEl.layout.hoverlabel.bordercolor = hoverBorder;
@@ -1375,85 +1948,62 @@ export class HtmlMapGenerator {
                 }
             }
 
-            // Update Trace 0 (Contour)
-            if (plotEl.data[0]) {
-                plotEl.data[0].colorscale = theme.plotly_colorscale;
-                plotEl.data[0].line = { width: 0.4, color: lineColor };
-            }
+            updateContourTracesStyle(plotEl, theme);
 
-            // Update Traces 1 .. UNIQUE_FOLDERS_COUNT (Folder Scatters)
             const edgeColor = theme.scatter_edge_color || 'none';
             const markerLine = (edgeColor === 'none') ? { width: 0 } : { width: 0.6, color: edgeColor };
-            
-            for (let i = 0; i < UNIQUE_FOLDERS_COUNT; i++) {
-                const traceIdx = 1 + i;
+            const folderIndices = getFolderTraceIndices(plotEl);
+
+            for (let i = 0; i < folderIndices.length; i++) {
+                const traceIdx = folderIndices[i];
+                const fIdx = UNIQUE_FOLDERS.indexOf(plotEl.data[traceIdx].name);
                 if (plotEl.data[traceIdx] && plotEl.data[traceIdx].marker) {
-                    const color = theme.scatter_palette[i % theme.scatter_palette.length];
+                    const color = theme.scatter_palette[(fIdx >= 0 ? fIdx : i) % theme.scatter_palette.length];
                     plotEl.data[traceIdx].marker.color = color;
                     plotEl.data[traceIdx].marker.line = markerLine;
                 }
             }
 
-            // Update Peaks Annotations
-            const markers = theme.peak_markers || ['I', 'II', 'III', 'IV', 'V'];
-            const badgeType = theme.peak_badge_type || 'stamp';
-            const peakStartIdx = 1 + UNIQUE_FOLDERS_COUNT;
-
-            for (let i = 0; i < PEAKS_DATA.length; i++) {
-                const traceIdx = peakStartIdx + i;
-                if (plotEl.data[traceIdx]) {
-                    const marker = markers[i % markers.length];
-                    const t = THEMES_LABELS[i] || \`PEAK \${i+1}\`;
-                    let innerBadge = '';
-
-                    if (badgeType === 'stamp') {
-                        innerBadge = \`<span class='stamp-box'>\${marker}</span>&nbsp;<span class='peak-domain-name' style='color:\${theme.ink_color};'>\${t}</span>\`;
-                    } else if (badgeType === 'crosshair') {
-                        innerBadge = \`<span style='color:\${theme.accent_color}; font-family:monospace; border:1px solid \${theme.accent_color}; padding:1px 4px; font-size:10px;'>\${marker}</span>&nbsp;<span class='peak-domain-name' style='color:\${theme.ink_color};'>\${t}</span>\`;
-                    } else if (badgeType === 'star') {
-                        innerBadge = \`<span style='color:\${theme.accent_color}; text-shadow:0 0 8px \${theme.accent_color}; font-weight:bold;'>✦ \${marker}</span>&nbsp;<span class='peak-domain-name' style='color:\${theme.ink_color};'>\${t}</span>\`;
-                    } else if (badgeType === 'swiss_box') {
-                        innerBadge = \`<span style='background:\${theme.accent_color}; color:#fff; padding:1px 5px; font-weight:bold; font-size:10px; margin-right:4px;'>\${marker}</span><span class='peak-domain-name' style='color:\${theme.ink_color}; font-weight:bold;'>\${t.toUpperCase()}</span>\`;
-                    } else if (badgeType === 'zen_circle') {
-                        innerBadge = \`<span style='border:1px solid \${theme.secondary_color}; border-radius:50%; padding:0 5px; color:\${theme.secondary_color}; font-size:10px;'>\${marker}</span>&nbsp;<span class='peak-domain-name' style='color:\${theme.ink_color};'>\${t}</span>\`;
-                    } else {
-                        innerBadge = \`<span class='peak-domain-name' style='color:\${theme.secondary_color}; font-weight:bold;'>[\${marker}] \${t.toUpperCase()}</span>\`;
-                    }
-
-                    const fullText = \`<span class='peak-pill-card' style='font-family:\${theme.font_family_web};'>\${innerBadge}</span>\`;
-                    plotEl.data[traceIdx].text = [fullText];
-                }
+            if (typeof window.__kmRenderPeakBadges === 'function') {
+                window.__kmRenderPeakBadges(theme);
             }
+            renderFolderFilterBar(theme);
 
-            // Update search spotlight trace color if active
             const spotlightIdx = plotEl.data.findIndex(function(t) { return t.name === '__search_spotlight__'; });
             if (spotlightIdx !== -1 && plotEl.data[spotlightIdx].marker) {
                 plotEl.data[spotlightIdx].marker.color = theme.accent_color;
-                if (plotEl.data[spotlightIdx].textfont) {
-                    plotEl.data[spotlightIdx].textfont.color = theme.accent_color;
-                }
             }
             // Update radar probe trace color if active
             const radarIdx = plotEl.data.findIndex(function(t) { return t.name === '__radar_probe__'; });
             if (radarIdx !== -1 && plotEl.data[radarIdx].marker) {
                 plotEl.data[radarIdx].marker.color = [theme.accent_color, theme.accent_color];
             }
-            // Update wikilinks trace color if active
             const wikilinksIdx = plotEl.data.findIndex(function(t) { return t.name === '__wikilinks_network__'; });
             if (wikilinksIdx !== -1 && plotEl.data[wikilinksIdx].line) {
-                plotEl.data[wikilinksIdx].line.color = getWikilinksLineColor(theme);
+                plotEl.data[wikilinksIdx].line.color = getWikilinksLineColor(theme, !!selectedNotePath);
+            }
+            const hubIdxTheme = plotEl.data.findIndex(function(t) { return t.name === '__hub_halos__'; });
+            if (hubIdxTheme !== -1 && plotEl.data[hubIdxTheme].marker) {
+                plotEl.data[hubIdxTheme].marker.opacity = isDark ? 0.52 : 0.42;
+                plotEl.data[hubIdxTheme].marker.line = {
+                    width: 1.25,
+                    color: isDark ? 'rgba(255, 255, 255, 0.42)' : theme.accent_color
+                };
             }
 
-            // Update result badges in DOM if active
             const resultBadges = document.querySelectorAll('.search-item-badge');
             resultBadges.forEach(function(b) {
-                b.style.background = theme.accent_color + '22';
-                b.style.color = theme.accent_color;
-                b.style.borderColor = theme.accent_color + '44';
+                b.style.background = '';
+                b.style.color = '';
+                b.style.borderColor = '';
             });
 
-            // Single atomic render transaction via Plotly.react
             Plotly.react(plotEl, plotEl.data, plotEl.layout);
+            updateFocusLinks(plotEl);
+            updateSearchRankPositionsNow();
+            if (window.__km3d && window.__km3d.isActive()) {
+                window.__km3d.onThemeChange(theme);
+            }
 
             try {
                 localStorage.setItem('obsidian_map_style', styleKey);
@@ -1465,50 +2015,354 @@ export class HtmlMapGenerator {
             const plotEl = document.getElementById('map-plot');
             const initialData = ${initialDataJson};
             const initialLayout = ${initialLayoutJson};
+            const bootTheme = THEMES_DATA[INITIAL_STYLE] || THEMES_DATA['shanshui'];
+            initialLayout.images = buildHillshadeImageLayout(INITIAL_DENSITY_GRID, bootTheme);
 
             Plotly.newPlot(plotEl, initialData, initialLayout, {
                 displayModeBar: false,
                 responsive: true
             }).then(function() {
-                // Click note event binding
+                const initTheme = THEMES_DATA[INITIAL_STYLE] || THEMES_DATA['shanshui'];
+                renderFolderFilterBar(initTheme);
+                ensurePeakBadges(initTheme);
+                plotEl.on('plotly_relayout', function() {
+                    hideNodeHoverCard();
+                    schedulePeakPositionUpdate();
+                    if (selectedNotePath && !(window.__km3d && window.__km3d.isActive())) {
+                        updateFocusLinks(plotEl);
+                    }
+                });
+                plotEl.on('plotly_relayouting', function() {
+                    hideNodeHoverCard();
+                    schedulePeakPositionUpdate();
+                    if (selectedNotePath && !(window.__km3d && window.__km3d.isActive())) {
+                        updateFocusLinks(plotEl);
+                    }
+                });
+                plotEl.on('plotly_afterplot', schedulePeakPositionUpdate);
+                if (typeof ResizeObserver !== 'undefined') {
+                    const ro = new ResizeObserver(function() {
+                        schedulePeakPositionUpdate();
+                    });
+                    ro.observe(plotEl);
+                }
+                window.addEventListener('resize', function() {
+                    schedulePeakPositionUpdate();
+                    if (selectedNotePath && !(window.__km3d && window.__km3d.isActive())) {
+                        updateFocusLinks(plotEl);
+                    }
+                });
+                plotEl.on('plotly_hover', function(data) {
+                    if (window.__km3d && window.__km3d.isActive()) return;
+                    if (data && data.points && data.points[0] && data.points[0].customdata) {
+                        const ptInfo = data.points[0];
+                        const raw = String(ptInfo.customdata);
+                        const m = raw.match(/file=([^&]+)/);
+                        if (m) {
+                            const nextPath = decodeURIComponent(m[1]);
+                            const normPath = normalizePath(nextPath);
+                            const pt = PATH_COORD_MAP.get(normPath);
+                            if (pt) {
+                                const xa = ptInfo.xaxis || (plotEl._fullLayout && plotEl._fullLayout.xaxis);
+                                const ya = ptInfo.yaxis || (plotEl._fullLayout && plotEl._fullLayout.yaxis);
+                                const sx = xa && typeof xa.d2p === 'function' ? xa._offset + xa.d2p(pt.x) : 0;
+                                const sy = ya && typeof ya.d2p === 'function' ? ya._offset + ya.d2p(pt.y) : 0;
+                                const curKey = (selectEl ? selectEl.value : null) || INITIAL_STYLE;
+                                const curTheme = THEMES_DATA[curKey] || THEMES_DATA['shanshui'];
+                                plotEl.classList.add('is-hovering-note');
+                                showNodeHoverCard(pt, sx, sy, curTheme);
+                            }
+                            if (hoveredNotePath !== nextPath) {
+                                hoveredNotePath = nextPath;
+                                updateFocusLinks(plotEl);
+                            }
+                        }
+                    }
+                });
+                plotEl.on('plotly_unhover', function() {
+                    hideNodeHoverCard();
+                    if (hoveredNotePath !== null) {
+                        hoveredNotePath = null;
+                        updateFocusLinks(plotEl);
+                    }
+                });
+                plotEl.addEventListener('pointerleave', function() {
+                    hideNodeHoverCard();
+                    if (hoveredNotePath !== null) {
+                        hoveredNotePath = null;
+                        updateFocusLinks(plotEl);
+                    }
+                });
                 plotEl.on('plotly_click', function(data) {
                     if (data && data.points && data.points[0] && data.points[0].customdata) {
                         const url = data.points[0].customdata;
-                        try {
-                            if (window.parent && window.parent !== window) {
-                                window.parent.postMessage({ type: 'km_open_note', url: url }, '*');
-                            } else {
+                        if (window.__kmHost && typeof window.__kmHost.openNoteUrl === 'function') {
+                            window.__kmHost.openNoteUrl(url);
+                        } else {
+                            try {
+                                if (window.parent && window.parent !== window) {
+                                    window.parent.postMessage({ type: 'km_open_note', url: url }, '*');
+                                } else {
+                                    window.location.href = url;
+                                }
+                            } catch(e) {
                                 window.location.href = url;
                             }
-                        } catch(e) {
-                            window.location.href = url;
                         }
                     }
                 });
 
-                // Style Switcher event binding
                 const selectEl = document.getElementById('style-select');
+                const styleDropdownEl = document.getElementById('style-dropdown');
+                const styleTriggerEl = document.getElementById('style-dropdown-trigger');
+                const styleMenuEl = document.getElementById('style-dropdown-menu');
+
                 if (selectEl) {
                     selectEl.addEventListener('change', function(e) {
                         applyTheme(e.target.value);
                     });
                 }
 
-                // Restore saved theme
+                function selectStyleFromDropdown(nextKey) {
+                    if (!nextKey || !THEMES_DATA[nextKey]) return;
+                    if (selectEl) selectEl.value = nextKey;
+                    applyTheme(nextKey);
+                    closeStyleDropdown(true);
+                }
+
+                if (styleTriggerEl && styleDropdownEl) {
+                    styleTriggerEl.addEventListener('click', function(e) {
+                        e.stopPropagation();
+                        if (isStyleDropdownOpen()) {
+                            closeStyleDropdown(false);
+                        } else {
+                            openStyleDropdown(null);
+                        }
+                    });
+
+                    styleTriggerEl.addEventListener('keydown', function(e) {
+                        if (e.key === 'ArrowDown') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            if (!isStyleDropdownOpen()) {
+                                openStyleDropdown('selected');
+                            } else {
+                                const opts = getStyleDropdownOptions();
+                                const curIdx = opts.findIndex(function(o) { return o.classList.contains('is-selected'); });
+                                focusStyleDropdownOption((curIdx < 0 ? 0 : curIdx) + 1);
+                            }
+                        } else if (e.key === 'ArrowUp') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            if (!isStyleDropdownOpen()) {
+                                openStyleDropdown('selected');
+                            } else {
+                                const opts = getStyleDropdownOptions();
+                                const curIdx = opts.findIndex(function(o) { return o.classList.contains('is-selected'); });
+                                focusStyleDropdownOption((curIdx < 0 ? 0 : curIdx) - 1);
+                            }
+                        } else if (e.key === 'Home') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            openStyleDropdown('first');
+                        } else if (e.key === 'End') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            openStyleDropdown('last');
+                        } else if (e.key === 'Escape' && isStyleDropdownOpen()) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            closeStyleDropdown(true);
+                        }
+                    });
+
+                    styleDropdownEl.addEventListener('keydown', function(e) {
+                        if (!isStyleDropdownOpen()) return;
+                        const opts = getStyleDropdownOptions();
+                        if (opts.length === 0) return;
+                        const activeEl = document.activeElement;
+                        const curIdx = opts.indexOf(activeEl);
+                        if (e.key === 'Escape') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            closeStyleDropdown(true);
+                        } else if (e.key === 'ArrowDown') {
+                            e.preventDefault();
+                            focusStyleDropdownOption(curIdx < 0 ? 0 : curIdx + 1);
+                        } else if (e.key === 'ArrowUp') {
+                            e.preventDefault();
+                            focusStyleDropdownOption(curIdx < 0 ? opts.length - 1 : curIdx - 1);
+                        } else if (e.key === 'Home') {
+                            e.preventDefault();
+                            focusStyleDropdownOption(0);
+                        } else if (e.key === 'End') {
+                            e.preventDefault();
+                            focusStyleDropdownOption(opts.length - 1);
+                        } else if ((e.key === 'Enter' || e.key === ' ') && curIdx >= 0) {
+                            e.preventDefault();
+                            selectStyleFromDropdown(opts[curIdx].getAttribute('data-style-key'));
+                        }
+                    });
+
+                    styleDropdownEl.addEventListener('focusout', function(e) {
+                        if (!isStyleDropdownOpen()) return;
+                        const nextFocus = e.relatedTarget;
+                        if (nextFocus && !styleDropdownEl.contains(nextFocus)) {
+                            closeStyleDropdown(false);
+                        }
+                    });
+
+                    document.addEventListener('pointerdown', function(e) {
+                        if (isStyleDropdownOpen() && !styleDropdownEl.contains(e.target)) {
+                            closeStyleDropdown(false);
+                        }
+                    }, true);
+                }
+
+                if (styleMenuEl) {
+                    styleMenuEl.addEventListener('click', function(e) {
+                        const target = e.target;
+                        const optionBtn = target && target.closest ? target.closest('.style-dropdown-option') : null;
+                        if (!optionBtn) return;
+                        e.stopPropagation();
+                        selectStyleFromDropdown(optionBtn.getAttribute('data-style-key'));
+                    });
+                }
+
                 let savedStyle = null;
                 try { savedStyle = localStorage.getItem('obsidian_map_style'); } catch(e) {}
                 if (savedStyle && THEMES_DATA[savedStyle] && savedStyle !== INITIAL_STYLE) {
                     if (selectEl) selectEl.value = savedStyle;
                     applyTheme(savedStyle);
+                } else {
+                    syncStyleDropdownUi(INITIAL_STYLE);
                 }
 
                 // Close HUD handler
                 const hudEl = document.getElementById('radar-hud');
                 const hudCloseBtn = document.getElementById('hud-close');
+                const hudHeaderEl = hudEl ? hudEl.querySelector('.hud-header') : null;
+                let isHudDragged = false;
+                let hudDragState = null;
+
+                function getHudBoundsParent() {
+                    return (hudEl && hudEl.offsetParent) ? hudEl.offsetParent : document.documentElement;
+                }
+
+                function clampHudPosition(left, top) {
+                    if (!hudEl) return { left: left, top: top };
+                    const parent = getHudBoundsParent();
+                    const containerW = parent.clientWidth || window.innerWidth;
+                    const containerH = parent.clientHeight || window.innerHeight;
+                    const hudW = hudEl.offsetWidth || 316;
+                    const hudH = hudEl.offsetHeight || 200;
+                    const minLeft = 12;
+                    const minTop = 12;
+                    const maxLeft = Math.max(minLeft, containerW - hudW - 12);
+                    const maxTop = Math.max(minTop, containerH - hudH - 12);
+                    return {
+                        left: Math.max(minLeft, Math.min(maxLeft, left)),
+                        top: Math.max(minTop, Math.min(maxTop, top))
+                    };
+                }
+
+                function resetRadarHudPosition() {
+                    isHudDragged = false;
+                    hudDragState = null;
+                    if (!hudEl) return;
+                    hudEl.style.left = '';
+                    hudEl.style.top = '';
+                    hudEl.style.right = '';
+                    hudEl.style.bottom = '';
+                    hudEl.classList.remove('is-dragging');
+                }
+
+                if (hudEl && hudHeaderEl) {
+                    function finishHudDrag(pointerId) {
+                        if (!hudDragState) return;
+                        if (typeof pointerId === 'number' && hudDragState.pointerId !== pointerId) return;
+                        const activePointerId = hudDragState.pointerId;
+                        hudDragState = null;
+                        hudEl.classList.remove('is-dragging');
+                        try {
+                            if (hudHeaderEl.releasePointerCapture && hudHeaderEl.hasPointerCapture && hudHeaderEl.hasPointerCapture(activePointerId)) {
+                                hudHeaderEl.releasePointerCapture(activePointerId);
+                            }
+                        } catch (err) {}
+                        window.removeEventListener('pointermove', onHudPointerMove);
+                        window.removeEventListener('pointerup', onHudPointerUp);
+                        window.removeEventListener('pointercancel', onHudPointerUp);
+                    }
+
+                    function onHudPointerMove(e) {
+                        if (!hudDragState || e.pointerId !== hudDragState.pointerId) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const dx = e.clientX - hudDragState.startX;
+                        const dy = e.clientY - hudDragState.startY;
+                        if (!isHudDragged && dx === 0 && dy === 0) return;
+                        const clamped = clampHudPosition(hudDragState.startLeft + dx, hudDragState.startTop + dy);
+                        hudEl.style.left = Math.round(clamped.left) + 'px';
+                        hudEl.style.top = Math.round(clamped.top) + 'px';
+                        hudEl.style.right = 'auto';
+                        hudEl.style.bottom = 'auto';
+                        isHudDragged = true;
+                    }
+
+                    function onHudPointerUp(e) {
+                        finishHudDrag(e.pointerId);
+                    }
+
+                    hudHeaderEl.addEventListener('pointerdown', function(e) {
+                        if (e.button !== 0 && e.pointerType === 'mouse') return;
+                        if (e.target && e.target.closest && e.target.closest('button')) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const parent = getHudBoundsParent();
+                        const parentRect = parent.getBoundingClientRect();
+                        const hudRect = hudEl.getBoundingClientRect();
+                        hudDragState = {
+                            pointerId: e.pointerId,
+                            startX: e.clientX,
+                            startY: e.clientY,
+                            startLeft: hudRect.left - parentRect.left,
+                            startTop: hudRect.top - parentRect.top
+                        };
+                        hudEl.classList.add('is-dragging');
+                        try {
+                            if (hudHeaderEl.setPointerCapture) {
+                                hudHeaderEl.setPointerCapture(e.pointerId);
+                            }
+                        } catch (err) {}
+                        window.addEventListener('pointermove', onHudPointerMove);
+                        window.addEventListener('pointerup', onHudPointerUp);
+                        window.addEventListener('pointercancel', onHudPointerUp);
+                    });
+
+                    if (hudCloseBtn) {
+                        hudCloseBtn.addEventListener('pointerdown', function(e) {
+                            e.stopPropagation();
+                        });
+                    }
+
+                    window.addEventListener('resize', function() {
+                        if (!isHudDragged || !hudEl.classList.contains('active')) return;
+                        const curLeft = parseFloat(hudEl.style.left);
+                        const curTop = parseFloat(hudEl.style.top);
+                        if (!isNaN(curLeft) && !isNaN(curTop)) {
+                            const clamped = clampHudPosition(curLeft, curTop);
+                            hudEl.style.left = Math.round(clamped.left) + 'px';
+                            hudEl.style.top = Math.round(clamped.top) + 'px';
+                        }
+                    });
+                }
+
                 if (hudCloseBtn && hudEl) {
                     hudCloseBtn.addEventListener('click', function() {
                         hudEl.classList.remove('active');
-                        // Remove radar probe trace if exists
+                        resetRadarHudPosition();
+                        selectedNotePath = null;
+                        updateFocusLinks(plotEl);
                         removeRadarTrace(plotEl);
                     });
                 }
@@ -1516,8 +2370,18 @@ export class HtmlMapGenerator {
                 // Reset Overview Viewport (回归全貌视图)
                 function resetOverviewView() {
                     if (!plotEl) return;
+                    hideNodeHoverCard();
+                    selectedNotePath = null;
+                    hoveredNotePath = null;
+                    updateFocusLinks(plotEl);
                     removeRadarTrace(plotEl);
                     if (hudEl) hudEl.classList.remove('active');
+                    resetRadarHudPosition();
+                    if (window.__km3d && window.__km3d.isActive()) {
+                        window.__km3d.onFocusChange(null);
+                        window.__km3d.resetCamera();
+                        return;
+                    }
                     const bMin = GRID_BOUNDS[0];
                     const bMax = GRID_BOUNDS[1];
                     Plotly.relayout(plotEl, {
@@ -1549,6 +2413,8 @@ export class HtmlMapGenerator {
                     const updates = Array.isArray(eventData) ? eventData[0] : null;
                     if (!updates || !Object.prototype.hasOwnProperty.call(updates, 'visible')) return;
                     refreshWikilinksNetwork(plotEl);
+                    refreshHubHalos(plotEl);
+                    updateFocusLinks(plotEl);
                 });
 
                 // Handle Locate Note and Wikilinks messages
@@ -1587,38 +2453,43 @@ export class HtmlMapGenerator {
                         return;
                     }
 
-                    // 1. Pan Plotly camera with smooth range transition
-                    const span = 0.28;
-                    Plotly.relayout(plotEl, {
-                        'xaxis.range': [pt.x - span, pt.x + span],
-                        'yaxis.range': [pt.y - span, pt.y + span]
-                    });
+                    if (window.__km3d && window.__km3d.isActive()) {
+                        selectedNotePath = cleanTarget;
+                        window.__km3d.focusNote(pt);
+                    } else {
+                        const span = 0.28;
+                        Plotly.relayout(plotEl, {
+                            'xaxis.range': [pt.x - span, pt.x + span],
+                            'yaxis.range': [pt.y - span, pt.y + span]
+                        });
 
-                    // 2. Add / Update Radar Probe Trace
-                    removeRadarTrace(plotEl);
-                    const currentStyleKey = (selectEl ? selectEl.value : null) || INITIAL_STYLE;
-                    const curTheme = THEMES_DATA[currentStyleKey] || THEMES_DATA['shanshui'];
-                    const accentColor = curTheme.accent_color || '#D9534F';
+                        removeRadarTrace(plotEl);
+                        const currentStyleKey = (selectEl ? selectEl.value : null) || INITIAL_STYLE;
+                        const curTheme = THEMES_DATA[currentStyleKey] || THEMES_DATA['shanshui'];
+                        const accentColor = curTheme.accent_color || '#D9534F';
 
-                    const radarTrace = {
-                        name: '__radar_probe__',
-                        type: 'scatter',
-                        x: [pt.x, pt.x],
-                        y: [pt.y, pt.y],
-                        mode: 'markers',
-                        showlegend: false,
-                        hoverinfo: 'skip',
-                        marker: {
-                            size: [32, 12],
-                            color: [accentColor, accentColor],
-                            opacity: [0.35, 1.0],
-                            line: {
-                                width: [2.5, 2],
-                                color: ['#FFFFFF', '#FFFFFF']
+                        const radarTrace = {
+                            name: '__radar_probe__',
+                            type: 'scatter',
+                            x: [pt.x, pt.x],
+                            y: [pt.y, pt.y],
+                            mode: 'markers',
+                            showlegend: false,
+                            hoverinfo: 'skip',
+                            marker: {
+                                size: [32, 12],
+                                color: [accentColor, accentColor],
+                                opacity: [0.35, 1.0],
+                                line: {
+                                    width: [2.5, 2],
+                                    color: ['#FFFFFF', '#FFFFFF']
+                                }
                             }
-                        }
-                    };
-                    Plotly.addTraces(plotEl, radarTrace);
+                        };
+                        Plotly.addTraces(plotEl, radarTrace);
+                        selectedNotePath = cleanTarget;
+                        updateFocusLinks(plotEl);
+                    }
 
                     // 3. Find summit domain
                     let summitDomain = '未分类区域';
@@ -1698,7 +2569,6 @@ export class HtmlMapGenerator {
                         if (noteTitleEl) noteTitleEl.textContent = pt.title || pt.path.split('/').pop();
                         if (peakDomainEl) {
                             peakDomainEl.textContent = summitDomain;
-                            peakDomainEl.style.color = accentColor;
                         }
 
                         // A. Semantic Neighbors (主打)
@@ -1790,6 +2660,9 @@ export class HtmlMapGenerator {
                         }
 
                         hudEl.classList.add('active');
+                        if (window.innerWidth <= 1020) {
+                            setPanelExpanded(false);
+                        }
                     }
                 }
 
@@ -1810,6 +2683,9 @@ export class HtmlMapGenerator {
                 function setPanelExpanded(expanded) {
                     if (!searchResultsPanel) return;
                     if (expanded) {
+                        if (window.innerWidth <= 1020 && hudEl) {
+                            hudEl.classList.remove('active');
+                        }
                         searchResultsPanel.classList.add('active');
                         if (searchToggleBtn) {
                             searchToggleBtn.classList.remove('search-toggle-collapsed');
@@ -1844,7 +2720,12 @@ export class HtmlMapGenerator {
                 function closeSearch() {
                     setPanelExpanded(false);
                     removeSearchSpotlight(plotEl);
+                    clearSearchRankBadges();
                     lastSearchResults = null;
+                    lastSelectedResultIndex = 0;
+                    if (window.__km3d && window.__km3d.isActive()) {
+                        window.__km3d.onSearchResults(null);
+                    }
                     if (searchToggleBtn) searchToggleBtn.style.display = 'none';
                 }
 
@@ -1917,6 +2798,13 @@ export class HtmlMapGenerator {
                             searchStatusBar.style.display = 'flex';
                             searchStatusBar.textContent = data.error;
                             searchResultsList.innerHTML = '';
+                            lastSearchResults = null;
+                            lastSelectedResultIndex = 0;
+                            removeSearchSpotlight(plotEl);
+                            clearSearchRankBadges();
+                            if (window.__km3d && window.__km3d.isActive()) {
+                                window.__km3d.onSearchResults(null);
+                            }
                             if (searchToggleBtn) searchToggleBtn.style.display = 'none';
                             return;
                         }
@@ -1930,6 +2818,10 @@ export class HtmlMapGenerator {
                             searchStatusBar.textContent = IS_ZH ? '地貌中未探寻到相关山峰' : 'No related summits found';
                             searchResultsList.innerHTML = '';
                             removeSearchSpotlight(plotEl);
+                            clearSearchRankBadges();
+                            if (window.__km3d && window.__km3d.isActive()) {
+                                window.__km3d.onSearchResults(null);
+                            }
                             if (searchToggleBtn) searchToggleBtn.style.display = 'none';
                             return;
                         }
@@ -1947,31 +2839,39 @@ export class HtmlMapGenerator {
                         const curTheme = THEMES_DATA[currentStyleKey] || THEMES_DATA['shanshui'];
                         const accentColor = curTheme.accent_color || '#D9534F';
 
-                        // 1. Draw Spotlight Trace for all results
                         removeSearchSpotlight(plotEl);
+                        const visiblePathSet = getVisiblePathSet(plotEl);
+                        const visibleEntries = [];
+                        for (let i = 0; i < results.length; i++) {
+                            const r = results[i];
+                            if (!r || !r.path) continue;
+                            if (visiblePathSet && !visiblePathSet.has(normalizePath(r.path))) continue;
+                            visibleEntries.push({ result: r, index: i });
+                        }
                         const spotlightTrace = {
                             name: '__search_spotlight__',
                             type: 'scatter',
-                            x: results.map(function(r) { return r.x; }),
-                            y: results.map(function(r) { return r.y; }),
-                            mode: 'markers+text',
+                            x: visibleEntries.map(function(e) { return e.result.x; }),
+                            y: visibleEntries.map(function(e) { return e.result.y; }),
+                            mode: 'markers',
                             showlegend: false,
-                            hoverinfo: 'text',
-                            hovertext: results.map(function(r) { return r.title + ' (' + r.similarityPercent + '%)'; }),
-                            text: results.map(function(r, i) { return '#' + (i + 1); }),
-                            textposition: 'bottom center',
-                            textfont: { size: 10, color: accentColor },
+                            hoverinfo: 'none',
+                            customdata: visibleEntries.map(function(e) { return 'obsidian://open?vault=' + encodeURIComponent(VAULT_NAME) + '&file=' + encodeURIComponent(e.result.path); }),
                             marker: {
-                                size: results.map(function(r, i) { return i === 0 ? 28 : Math.max(16, Math.round(r.similarityPercent * 0.28)); }),
+                                size: visibleEntries.map(function(e) { return e.index === 0 ? 28 : Math.max(16, Math.round((e.result.similarityPercent || 50) * 0.28)); }),
                                 color: accentColor,
-                                opacity: 0.45,
+                                opacity: visibleEntries.map(function(e) { return e.index === 0 ? 0.56 : 0.42; }),
                                 line: {
-                                    width: 1.5,
+                                    width: visibleEntries.map(function(e) { return e.index === 0 ? 2 : 1.5; }),
                                     color: '#FFFFFF'
                                 }
                             }
                         };
                         Plotly.addTraces(plotEl, spotlightTrace);
+                        rebuildSearchRankBadges(results, 0);
+                        if (window.__km3d && window.__km3d.isActive()) {
+                            window.__km3d.onSearchResults(results);
+                        }
 
                         // 2. Render item list
                         results.forEach(function(item, index) {
@@ -1980,7 +2880,7 @@ export class HtmlMapGenerator {
                             itemEl.innerHTML = \`
                                 <div class="search-item-top">
                                     <span class="search-item-title" title="\${item.title}">\${item.title}</span>
-                                    <span class="search-item-badge" style="background:\${accentColor}22; color:\${accentColor}; border:1px solid \${accentColor}44;">\${item.similarityPercent}% \${IS_ZH ? '匹配' : ''}</span>
+                                    <span class="search-item-badge">\${item.similarityPercent}% \${IS_ZH ? '匹配' : ''}</span>
                                 </div>
                                 <div class="search-item-bottom">
                                     <span class="search-item-domain">⛰️ \${item.clusterDomain}</span>
@@ -1993,6 +2893,7 @@ export class HtmlMapGenerator {
                                 if (prevSelected) prevSelected.classList.remove('selected');
                                 itemEl.classList.add('selected');
                                 lastSelectedResultIndex = index;
+                                setSelectedSearchRankIndex(index);
                                 locateNoteOnMap(item.path);
                             });
 
@@ -2123,27 +3024,38 @@ export class HtmlMapGenerator {
 
                     function applyTimeStep(stepCount) {
                         if (!plotEl || !plotEl.data) return;
+                        hideNodeHoverCard();
                         const count = Math.max(1, Math.min(totalNotes, stepCount));
 
                         if (count >= totalNotes) {
-                            // RESTORE 100% FULL ORIGINAL MAP
                             if (currentDateEl) currentDateEl.textContent = '今日地貌 (当前最新)';
                             if (countBadgeEl) countBadgeEl.textContent = totalNotes + ' 篇 (100%)';
 
-                            // 1. Restore high-res contour
-                            Plotly.restyle(plotEl, {
-                                z: [INITIAL_DENSITY_GRID],
-                                x: [INITIAL_X_RANGE],
-                                y: [INITIAL_Y_RANGE]
-                            }, [0]);
+                            currentDensityGrid = INITIAL_DENSITY_GRID;
+                            const curKeyFull = (document.getElementById('style-select') ? document.getElementById('style-select').value : null) || INITIAL_STYLE;
+                            const curThemeFull = THEMES_DATA[curKeyFull] || THEMES_DATA['shanshui'];
+                            const minorIdxFull = plotEl.data.findIndex(function(t) { return t.name === '__minor_contours__'; });
+                            const majorIdxFull = plotEl.data.findIndex(function(t) { return t.name === '__major_contours__'; });
+                            const cIndicesFull = [];
+                            if (minorIdxFull !== -1) cIndicesFull.push(minorIdxFull);
+                            if (majorIdxFull !== -1) cIndicesFull.push(majorIdxFull);
+                            if (cIndicesFull.length > 0) {
+                                Plotly.restyle(plotEl, {
+                                    z: cIndicesFull.map(function() { return INITIAL_DENSITY_GRID; }),
+                                    x: cIndicesFull.map(function() { return INITIAL_X_RANGE; }),
+                                    y: cIndicesFull.map(function() { return INITIAL_Y_RANGE; })
+                                }, cIndicesFull);
+                            }
+                            Plotly.relayout(plotEl, { images: buildHillshadeImageLayout(INITIAL_DENSITY_GRID, curThemeFull) });
 
-                            // 2. Restore all folder scatters
                             const fIndices = [];
                             const xArr = [], yArr = [], tArr = [], cArr = [];
                             for (let i = 0; i < UNIQUE_FOLDERS.length; i++) {
                                 const f = UNIQUE_FOLDERS[i];
+                                const tIdx = plotEl.data.findIndex(function(tr) { return tr.name === f; });
+                                if (tIdx === -1) continue;
                                 const pts = FOLDER_POINTS_MAP[f] || [];
-                                fIndices.push(1 + i);
+                                fIndices.push(tIdx);
                                 xArr.push(pts.map(function(p) { return p.x; }));
                                 yArr.push(pts.map(function(p) { return p.y; }));
                                 tArr.push(pts.map(function(p) { return p.title; }));
@@ -2153,42 +3065,21 @@ export class HtmlMapGenerator {
                             }
                             Plotly.restyle(plotEl, { x: xArr, y: yArr, text: tArr, customdata: cArr }, fIndices);
 
-                            // 3. Restore all peak badges
-                            const curKey = (document.getElementById('style-select') ? document.getElementById('style-select').value : null) || INITIAL_STYLE;
-                            const curTheme = THEMES_DATA[curKey] || THEMES_DATA['shanshui'];
-                            const markers = curTheme.peak_markers || ['I', 'II', 'III', 'IV', 'V'];
-                            const badgeType = curTheme.peak_badge_type || 'stamp';
-                            const peakStart = 1 + UNIQUE_FOLDERS.length;
-
-                            const peakIndices = [];
-                            const peakTexts = [];
-                            for (let i = 0; i < PEAKS_DATA.length; i++) {
-                                peakIndices.push(peakStart + i);
-                                const marker = markers[i % markers.length];
-                                const t = THEMES_LABELS[i] || ('PEAK ' + (i+1));
-                                let innerBadge = '';
-                                if (badgeType === 'stamp') {
-                                    innerBadge = "<span class='stamp-box'>" + marker + "</span>&nbsp;<span class='peak-domain-name' style='color:" + curTheme.ink_color + ";'>" + t + "</span>";
-                                } else if (badgeType === 'crosshair') {
-                                    innerBadge = "<span style='color:" + curTheme.accent_color + "; font-family:monospace; border:1px solid " + curTheme.accent_color + "; padding:1px 4px; font-size:10px;'>" + marker + "</span>&nbsp;<span class='peak-domain-name' style='color:" + curTheme.ink_color + ";'>" + t + "</span>";
-                                } else if (badgeType === 'star') {
-                                    innerBadge = "<span style='color:" + curTheme.accent_color + "; text-shadow:0 0 8px " + curTheme.accent_color + "; font-weight:bold;'>✦ " + marker + "</span>&nbsp;<span class='peak-domain-name' style='color:" + curTheme.ink_color + ";'>" + t + "</span>";
-                                } else if (badgeType === 'swiss_box') {
-                                    innerBadge = "<span style='background:" + curTheme.accent_color + "; color:#fff; padding:1px 5px; font-weight:bold; font-size:10px; margin-right:4px;'>" + marker + "</span><span class='peak-domain-name' style='color:" + curTheme.ink_color + "; font-weight:bold;'>" + t.toUpperCase() + "</span>";
-                                } else if (badgeType === 'zen_circle') {
-                                    innerBadge = "<span style='border:1px solid " + curTheme.secondary_color + "; border-radius:50%; padding:0 5px; color:" + curTheme.secondary_color + "; font-size:10px;'>" + marker + "</span>&nbsp;<span class='peak-domain-name' style='color:" + curTheme.ink_color + ";'>" + t + "</span>";
-                                } else {
-                                    innerBadge = "<span class='peak-domain-name' style='color:" + curTheme.secondary_color + "; font-weight:bold;'>[" + marker + "] " + t.toUpperCase() + "</span>";
-                                }
-                                peakTexts.push(["<span class='peak-pill-card' style='font-family:" + curTheme.font_family_web + ";'>" + innerBadge + "</span>"]);
+                            if (typeof window.__kmUpdatePeakVisibility === 'function') {
+                                window.__kmUpdatePeakVisibility(null);
                             }
-                            Plotly.restyle(plotEl, { text: peakTexts }, peakIndices);
                             window.__currentActivePathSet = null;
+                            refreshHubHalos(plotEl);
                             refreshWikilinksNetwork(plotEl);
+                            updateFocusLinks(plotEl);
+                            updateSearchSpotlight2D(plotEl);
+                            updateSearchRankPositionsNow();
+                            if (window.__km3d && window.__km3d.isActive()) {
+                                window.__km3d.onTimeUpdate(INITIAL_DENSITY_GRID, null, null);
+                            }
                             return;
                         }
 
-                        // TIME SLICE (count < totalNotes)
                         const activePoints = SORTED_POINTS.slice(0, count);
                         const latestActivePt = activePoints[activePoints.length - 1];
                         const cutoffTime = latestActivePt.ctime || 0;
@@ -2199,25 +3090,36 @@ export class HtmlMapGenerator {
                             countBadgeEl.textContent = count + ' / ' + totalNotes + ' 篇 (' + pct + '%)';
                         }
 
-                        // 1. Dynamic density grid
                         const dynamicGrid = computeDynamicKDE(activePoints);
-                        Plotly.restyle(plotEl, {
-                            z: [dynamicGrid],
-                            x: [timeXRange],
-                            y: [timeYRange]
-                        }, [0]);
+                        currentDensityGrid = dynamicGrid;
+                        const curKeySlice = (document.getElementById('style-select') ? document.getElementById('style-select').value : null) || INITIAL_STYLE;
+                        const curThemeSlice = THEMES_DATA[curKeySlice] || THEMES_DATA['shanshui'];
+                        const minorIdxSlice = plotEl.data.findIndex(function(t) { return t.name === '__minor_contours__'; });
+                        const majorIdxSlice = plotEl.data.findIndex(function(t) { return t.name === '__major_contours__'; });
+                        const cIndicesSlice = [];
+                        if (minorIdxSlice !== -1) cIndicesSlice.push(minorIdxSlice);
+                        if (majorIdxSlice !== -1) cIndicesSlice.push(majorIdxSlice);
+                        if (cIndicesSlice.length > 0) {
+                            Plotly.restyle(plotEl, {
+                                z: cIndicesSlice.map(function() { return dynamicGrid; }),
+                                x: cIndicesSlice.map(function() { return timeXRange; }),
+                                y: cIndicesSlice.map(function() { return timeYRange; })
+                            }, cIndicesSlice);
+                        }
+                        Plotly.relayout(plotEl, { images: buildHillshadeImageLayout(dynamicGrid, curThemeSlice) });
 
-                        // 2. Filter folder scatter points
                         const activePathSet = new Set(activePoints.map(function(p) { return normalizePath(p.path); }));
                         window.__currentActivePathSet = activePathSet;
                         const fIndices = [];
                         const xArr = [], yArr = [], tArr = [], cArr = [];
                         for (let i = 0; i < UNIQUE_FOLDERS.length; i++) {
                             const f = UNIQUE_FOLDERS[i];
+                            const tIdx = plotEl.data.findIndex(function(tr) { return tr.name === f; });
+                            if (tIdx === -1) continue;
                             const pts = (FOLDER_POINTS_MAP[f] || []).filter(function(p) {
                                 return activePathSet.has(normalizePath(p.path));
                             });
-                            fIndices.push(1 + i);
+                            fIndices.push(tIdx);
                             xArr.push(pts.map(function(p) { return p.x; }));
                             yArr.push(pts.map(function(p) { return p.y; }));
                             tArr.push(pts.map(function(p) { return p.title; }));
@@ -2227,44 +3129,17 @@ export class HtmlMapGenerator {
                         }
                         Plotly.restyle(plotEl, { x: xArr, y: yArr, text: tArr, customdata: cArr }, fIndices);
 
-                        // 3. Peak badges: only show peaks that have active notes in that cluster
-                        const curKey = (document.getElementById('style-select') ? document.getElementById('style-select').value : null) || INITIAL_STYLE;
-                        const curTheme = THEMES_DATA[curKey] || THEMES_DATA['shanshui'];
-                        const markers = curTheme.peak_markers || ['I', 'II', 'III', 'IV', 'V'];
-                        const badgeType = curTheme.peak_badge_type || 'stamp';
-                        const peakStart = 1 + UNIQUE_FOLDERS.length;
-
-                        const peakIndices = [];
-                        const peakTexts = [];
-                        for (let i = 0; i < PEAKS_DATA.length; i++) {
-                            peakIndices.push(peakStart + i);
-                            const cluster = CLUSTERS_DATA[i];
-                            const clusterActiveCount = activePoints.filter(function(p) { return p.clusterId === cluster.id; }).length;
-
-                            if (clusterActiveCount >= 2) {
-                                const marker = markers[i % markers.length];
-                                const t = THEMES_LABELS[i] || ('PEAK ' + (i+1));
-                                let innerBadge = '';
-                                if (badgeType === 'stamp') {
-                                    innerBadge = "<span class='stamp-box'>" + marker + "</span>&nbsp;<span class='peak-domain-name' style='color:" + curTheme.ink_color + ";'>" + t + "</span>";
-                                } else if (badgeType === 'crosshair') {
-                                    innerBadge = "<span style='color:" + curTheme.accent_color + "; font-family:monospace; border:1px solid " + curTheme.accent_color + "; padding:1px 4px; font-size:10px;'>" + marker + "</span>&nbsp;<span class='peak-domain-name' style='color:" + curTheme.ink_color + ";'>" + t + "</span>";
-                                } else if (badgeType === 'star') {
-                                    innerBadge = "<span style='color:" + curTheme.accent_color + "; text-shadow:0 0 8px " + curTheme.accent_color + "; font-weight:bold;'>✦ " + marker + "</span>&nbsp;<span class='peak-domain-name' style='color:" + curTheme.ink_color + ";'>" + t + "</span>";
-                                } else if (badgeType === 'swiss_box') {
-                                    innerBadge = "<span style='background:" + curTheme.accent_color + "; color:#fff; padding:1px 5px; font-weight:bold; font-size:10px; margin-right:4px;'>" + marker + "</span><span class='peak-domain-name' style='color:" + curTheme.ink_color + "; font-weight:bold;'>" + t.toUpperCase() + "</span>";
-                                } else if (badgeType === 'zen_circle') {
-                                    innerBadge = "<span style='border:1px solid " + curTheme.secondary_color + "; border-radius:50%; padding:0 5px; color:" + curTheme.secondary_color + "; font-size:10px;'>" + marker + "</span>&nbsp;<span class='peak-domain-name' style='color:" + curTheme.ink_color + ";'>" + t + "</span>";
-                                } else {
-                                    innerBadge = "<span class='peak-domain-name' style='color:" + curTheme.secondary_color + "; font-weight:bold;'>[" + marker + "] " + t.toUpperCase() + "</span>";
-                                }
-                                peakTexts.push(["<span class='peak-pill-card' style='font-family:" + curTheme.font_family_web + ";'>" + innerBadge + "</span>"]);
-                            } else {
-                                peakTexts.push([""]);
-                            }
+                        if (typeof window.__kmUpdatePeakVisibility === 'function') {
+                            window.__kmUpdatePeakVisibility(activePoints);
                         }
-                        Plotly.restyle(plotEl, { text: peakTexts }, peakIndices);
+                        refreshHubHalos(plotEl);
                         refreshWikilinksNetwork(plotEl);
+                        updateFocusLinks(plotEl);
+                        updateSearchSpotlight2D(plotEl);
+                        updateSearchRankPositionsNow();
+                        if (window.__km3d && window.__km3d.isActive()) {
+                            window.__km3d.onTimeUpdate(dynamicGrid, activePathSet, activePoints);
+                        }
                     }
 
                     // Animation & Playback State
@@ -2342,12 +3217,87 @@ export class HtmlMapGenerator {
 
                     if (timeToggleBtn && timeCapsule) {
                         timeToggleBtn.addEventListener('click', function() {
-                            timeCapsule.classList.toggle('minimized');
+                            const isMin = timeCapsule.classList.toggle('minimized');
+                            timeToggleBtn.setAttribute('aria-expanded', isMin ? 'false' : 'true');
                         });
                     }
                 }
+
+                window.__kmHost = {
+                    getCurrentTheme: function() {
+                        const k = (selectEl ? selectEl.value : null) || INITIAL_STYLE;
+                        return THEMES_DATA[k] || THEMES_DATA['shanshui'];
+                    },
+                    getCurrentDensityGrid: function() { return currentDensityGrid; },
+                    getVisibleFoldersSet: function() { return visibleFoldersSet; },
+                    getActiveTimePathSet: function() { return window.__currentActivePathSet || null; },
+                    getPeakVisibleFlags: function() { return peakVisibleFlags; },
+                    isWikilinksVisible: function() { return isWikilinksVisible; },
+                    getSelectedNotePath: function() { return selectedNotePath; },
+                    getHoveredNotePath: function() { return hoveredNotePath; },
+                    getSearchResults: function() { return lastSearchResults; },
+                    getSelectedSearchResultIndex: function() { return lastSelectedResultIndex; },
+                    syncSearchListSelection: function(idx) {
+                        lastSelectedResultIndex = idx;
+                        if (!searchResultsList) return;
+                        const prevSelected = searchResultsList.querySelector('.selected');
+                        if (prevSelected) prevSelected.classList.remove('selected');
+                        const items = searchResultsList.querySelectorAll('.search-result-item');
+                        if (items[idx]) {
+                            items[idx].classList.add('selected');
+                            if (typeof items[idx].scrollIntoView === 'function') {
+                                items[idx].scrollIntoView({ block: 'nearest' });
+                            }
+                        }
+                    },
+                    setHoveredPath: function(path) {
+                        hoveredNotePath = path;
+                        updateFocusLinks(plotEl);
+                    },
+                    setSelectedPath: function(path) {
+                        selectedNotePath = path;
+                        updateFocusLinks(plotEl);
+                    },
+                    openNoteUrl: function(url) {
+                        try {
+                            if (window.parent && window.parent !== window) {
+                                window.parent.postMessage({ type: 'km_open_note', url: url }, '*');
+                            } else {
+                                window.location.href = url;
+                            }
+                        } catch (e) {
+                            window.location.href = url;
+                        }
+                    },
+                    locateNote: locateNoteOnMap,
+                    get2DRange: function() {
+                        if (!plotEl || !plotEl._fullLayout || !plotEl._fullLayout.xaxis || !plotEl._fullLayout.yaxis) return null;
+                        return {
+                            xr: plotEl._fullLayout.xaxis.range.slice(),
+                            yr: plotEl._fullLayout.yaxis.range.slice()
+                        };
+                    },
+                    sync2DRange: function(xr, yr) {
+                        if (!plotEl) return;
+                        Plotly.relayout(plotEl, { 'xaxis.range': xr, 'yaxis.range': yr }).then(function() {
+                            updateFocusLinks(plotEl);
+                            refreshWikilinksNetwork(plotEl);
+                            schedulePeakPositionUpdate();
+                        });
+                    },
+                    schedulePeakUpdate: schedulePeakPositionUpdate,
+                    updatePeakPositionsNow: updatePeakPositionsNow,
+                    showNodeHoverCard: showNodeHoverCard,
+                    positionNodeHoverCard: positionNodeHoverCard,
+                    hideNodeHoverCard: hideNodeHoverCard,
+                    closeHud: function() {
+                        if (hudEl) hudEl.classList.remove('active');
+                        resetRadarHudPosition();
+                    }
+                };
             });
         });
+${map3dRuntimeScript}
     </script>
 </body>
 </html>`;
