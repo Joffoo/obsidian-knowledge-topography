@@ -21,7 +21,7 @@ export const THEMES: Record<string, ThemeConfig> = {
 		hillshadeStrength: 0.28,
 		paperTextureOpacity: 0.045,
 		cmapColors: ["#ECE7DE", "#A3C1AD", "#5B8A72", "#235789", "#1C2321"],
-		plotlyColorscale: [
+		colorscale: [
 			[0.0, "rgba(236, 231, 222, 0.0)"],
 			[0.12, "rgba(214, 222, 214, 0.32)"],
 			[0.36, "rgba(163, 193, 173, 0.48)"],
@@ -70,7 +70,7 @@ export const THEMES: Record<string, ThemeConfig> = {
 		hillshadeStrength: 0.3,
 		paperTextureOpacity: 0,
 		cmapColors: ["#071526", "#133E68", "#0E7490", "#06B6D4", "#CFEFFF"],
-		plotlyColorscale: [
+		colorscale: [
 			[0.0, "rgba(10, 25, 47, 0.0)"],
 			[0.15, "rgba(19, 62, 104, 0.36)"],
 			[0.42, "rgba(14, 116, 144, 0.56)"],
@@ -134,7 +134,7 @@ export const THEMES: Record<string, ThemeConfig> = {
 		hillshadeStrength: 0.26,
 		paperTextureOpacity: 0,
 		cmapColors: ["#0A0612", "#3B0764", "#831843", "#DB2777", "#FDE68A"],
-		plotlyColorscale: [
+		colorscale: [
 			[0.0, "rgba(4, 2, 8, 0.0)"],
 			[0.15, "rgba(59, 7, 100, 0.35)"],
 			[0.45, "rgba(131, 24, 67, 0.56)"],
@@ -187,7 +187,7 @@ export const THEMES: Record<string, ThemeConfig> = {
 		hillshadeStrength: 0.3,
 		paperTextureOpacity: 0,
 		cmapColors: ["#F2F2F2", "#DFDFDF", "#C2C2C2", "#9F9F9F", "#7E7E7E"],
-		plotlyColorscale: [
+		colorscale: [
 			[0.0, "rgba(248, 248, 248, 0.0)"],
 			[0.15, "rgba(235, 235, 235, 0.32)"],
 			[0.42, "rgba(208, 208, 208, 0.50)"],
@@ -242,7 +242,7 @@ export const THEMES: Record<string, ThemeConfig> = {
 		hillshadeStrength: 0.26,
 		paperTextureOpacity: 0.045,
 		cmapColors: ["#E6EAE2", "#B5C6A8", "#7E997B", "#4F6B54", "#324938"],
-		plotlyColorscale: [
+		colorscale: [
 			[0.0, "rgba(246, 244, 235, 0.0)"],
 			[0.15, "rgba(226, 231, 222, 0.32)"],
 			[0.42, "rgba(176, 195, 165, 0.48)"],
@@ -291,7 +291,7 @@ export const THEMES: Record<string, ThemeConfig> = {
 		hillshadeStrength: 0.28,
 		paperTextureOpacity: 0.052,
 		cmapColors: ["#F4ECD8", "#EBDEC1", "#DCC394", "#B0804C", "#5C3B2C"],
-		plotlyColorscale: [
+		colorscale: [
 			[0.0, "rgba(244, 236, 216, 0.0)"],
 			[0.12, "rgba(235, 222, 193, 0.28)"],
 			[0.35, "rgba(220, 195, 148, 0.46)"],
@@ -340,7 +340,7 @@ export const THEMES: Record<string, ThemeConfig> = {
 		hillshadeStrength: 0.28,
 		paperTextureOpacity: 0,
 		cmapColors: ["#08101E", "#0A3A78", "#008CE6", "#00D4FF"],
-		plotlyColorscale: [
+		colorscale: [
 			[0.0, "rgba(5, 7, 11, 0.0)"],
 			[0.15, "rgba(10, 34, 86, 0.34)"],
 			[0.44, "rgba(0, 108, 214, 0.54)"],

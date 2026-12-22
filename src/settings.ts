@@ -1,7 +1,7 @@
 import { App, PluginSettingTab, Setting, Notice, TFolder, TextComponent, SliderComponent } from "obsidian";
 import KnowledgeMapPlugin from "./main";
 import { t } from "./i18n";
-import { EmbeddingMode, LocaleMode } from "./types";
+import { CachePrecision, EmbeddingMode, LocaleMode } from "./types";
 
 export class KnowledgeMapSettingTab extends PluginSettingTab {
 	private plugin: KnowledgeMapPlugin;
@@ -326,10 +326,28 @@ export class KnowledgeMapSettingTab extends PluginSettingTab {
 		// Section 5: Data Storage
 		new Setting(containerEl).setName(i18n.sec_data).setHeading();
 
-		const cachedCount = this.plugin.cacheManager.size();
 		new Setting(containerEl)
+			.setName(i18n.cache_precision_name)
+			.setDesc(i18n.cache_precision_desc)
+			.addDropdown((dropdown) => {
+				dropdown
+					.addOption("int8", i18n.cache_precision_int8)
+					.addOption("float16", i18n.cache_precision_float16)
+					.setValue(this.plugin.settings.cachePrecision)
+					.onChange(async (val) => {
+						this.plugin.settings.cachePrecision = val as CachePrecision;
+						this.plugin.cacheManager.setDefaultPrecision(this.plugin.settings.cachePrecision);
+						await this.plugin.saveSettings();
+					});
+			});
+
+		const cacheSetting = new Setting(containerEl)
 			.setName(i18n.cache_name)
-			.setDesc(i18n.cache_desc(cachedCount))
+			.setDesc(
+				this.plugin.cacheManager.isLoaded()
+					? i18n.cache_desc(this.plugin.cacheManager.size())
+					: i18n.cache_desc_unloaded
+			)
 			.addButton((btn) => {
 				btn
 					.setButtonText(i18n.clear_btn)
@@ -340,5 +358,13 @@ export class KnowledgeMapSettingTab extends PluginSettingTab {
 						this.display();
 					});
 			});
+
+		if (!this.plugin.cacheManager.isLoaded()) {
+			void this.plugin.ensureCacheLoaded().then(() => {
+				if (cacheSetting.settingEl.isConnected) {
+					cacheSetting.setDesc(i18n.cache_desc(this.plugin.cacheManager.size()));
+				}
+			});
+		}
 	}
 }

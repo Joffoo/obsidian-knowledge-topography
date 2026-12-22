@@ -1,4 +1,5 @@
 import esbuild from "esbuild";
+import fs from "fs";
 import process from "process";
 import { builtinModules } from "module";
 
@@ -10,40 +11,129 @@ Obsidian Knowledge Topography Plugin
 
 const prod = process.argv[2] === "production";
 
-const context = await esbuild.context({
-	banner: {
-		js: banner,
-	},
-	entryPoints: ["src/main.ts"],
-	bundle: true,
-	external: [
-		"obsidian",
-		"electron",
-		"@codemirror/autocomplete",
-		"@codemirror/collab",
-		"@codemirror/commands",
-		"@codemirror/language",
-		"@codemirror/lint",
-		"@codemirror/search",
-		"@codemirror/state",
-		"@codemirror/view",
-		"@lezer/common",
-		"@lezer/highlight",
-		"@lezer/lr",
-		...builtinModules,
-	],
-	format: "cjs",
-	target: "es2020",
-	logLevel: "info",
-	sourcemap: prod ? false : "inline",
-	treeShaking: true,
-	outfile: "main.js",
-	minify: prod,
-});
+async function buildRendererAssets() {
+	const [jsResult, cssResult, workerResult] = await Promise.all([
+		esbuild.build({
+			entryPoints: ["src/renderer/standaloneEntry.ts"],
+			bundle: true,
+			format: "iife",
+			target: "es2020",
+			minify: prod,
+			write: false,
+			logLevel: "silent",
+		}),
+		esbuild.build({
+			entryPoints: ["src/renderer/styles.css"],
+			bundle: true,
+			minify: prod,
+			write: false,
+			logLevel: "silent",
+		}),
+		esbuild.build({
+			entryPoints: ["src/services/umapWorker.ts"],
+			bundle: true,
+			format: "iife",
+			target: "es2020",
+			minify: prod,
+			write: false,
+			logLevel: "silent",
+		}),
+	]);
+	const js = jsResult.outputFiles?.[0]?.text ?? "";
+	const css = cssResult.outputFiles?.[0]?.text ?? "";
+	const workerJs = workerResult.outputFiles?.[0]?.text ?? "";
+	return { js, css, workerJs };
+}
+
+function createPluginOptions(rendererAssets) {
+	return {
+		banner: {
+			js: banner,
+		},
+		entryPoints: ["src/main.ts"],
+		bundle: true,
+		define: {
+			__KM_RENDERER_JS__: JSON.stringify(rendererAssets.js),
+			__KM_RENDERER_CSS__: JSON.stringify(rendererAssets.css),
+			__KM_UMAP_WORKER_JS__: JSON.stringify(rendererAssets.workerJs),
+		},
+		external: [
+			"obsidian",
+			"electron",
+			"@codemirror/autocomplete",
+			"@codemirror/collab",
+			"@codemirror/commands",
+			"@codemirror/language",
+			"@codemirror/lint",
+			"@codemirror/search",
+			"@codemirror/state",
+			"@codemirror/view",
+			"@lezer/common",
+			"@lezer/highlight",
+			"@lezer/lr",
+			...builtinModules,
+		],
+		format: "cjs",
+		target: "es2020",
+		logLevel: "info",
+		sourcemap: prod ? false : "inline",
+		treeShaking: true,
+		outfile: "main.js",
+		minify: prod,
+	};
+}
 
 if (prod) {
+	const rendererAssets = await buildRendererAssets();
+	const context = await esbuild.context(createPluginOptions(rendererAssets));
 	await context.rebuild();
+	await context.dispose();
 	process.exit(0);
 } else {
+	let rendererAssets = await buildRendererAssets();
+	let context = await esbuild.context(createPluginOptions(rendererAssets));
 	await context.watch();
+
+	let rebuildTimer = null;
+	let isRebuilding = false;
+	let pendingRebuild = false;
+
+	async function refreshRendererAndMain() {
+		if (isRebuilding) {
+			pendingRebuild = true;
+			return;
+		}
+		isRebuilding = true;
+		try {
+			rendererAssets = await buildRendererAssets();
+			const nextContext = await esbuild.context(createPluginOptions(rendererAssets));
+			await nextContext.rebuild();
+			await context.dispose();
+			context = nextContext;
+			await context.watch();
+		} catch (err) {
+			console.error(err);
+		} finally {
+			isRebuilding = false;
+			if (pendingRebuild) {
+				pendingRebuild = false;
+				refreshRendererAndMain();
+			}
+		}
+	}
+
+	function scheduleRebuild() {
+		if (rebuildTimer) clearTimeout(rebuildTimer);
+		rebuildTimer = setTimeout(() => {
+			rebuildTimer = null;
+			refreshRendererAndMain();
+		}, 80);
+	}
+
+	fs.watch("src/renderer", { recursive: true }, scheduleRebuild);
+	fs.watch("src/services", (_eventType, filename) => {
+		if (filename === "umapWorker.ts" || filename === "fastUmap.ts") {
+			scheduleRebuild();
+		}
+	});
 }

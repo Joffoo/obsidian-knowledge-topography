@@ -1,18 +1,47 @@
 import { ItemView, WorkspaceLeaf, Notice, TFile } from "obsidian";
 import { HtmlMapGenerator } from "../services/htmlGenerator";
 import { resolveNoteTimestamp } from "../services/indexer";
+import {
+	CompactBootstrapData,
+	RendererBootstrapData,
+	RendererHostCallbacks,
+	RendererMountHandle,
+} from "../renderer/types";
 import KnowledgeMapPlugin from "../main";
 import { t } from "../i18n";
 
 export const KNOWLEDGE_MAP_VIEW_TYPE = "knowledge-map-view";
 
+type ShadowMountFn = (
+	hostEl: HTMLElement,
+	data: RendererBootstrapData | CompactBootstrapData,
+	callbacks?: RendererHostCallbacks,
+	rendererCss?: string
+) => RendererMountHandle;
+
+let loadedShadowMount: ShadowMountFn | null = null;
+
+function ensureShadowMount(): ShadowMountFn {
+	if (loadedShadowMount) {
+		return loadedShadowMount;
+	}
+	const g = globalThis as unknown as { __KM_MOUNT_IN_SHADOW__?: ShadowMountFn };
+	const init = new Function(HtmlMapGenerator.getRendererJs());
+	init();
+	if (typeof g.__KM_MOUNT_IN_SHADOW__ !== "function") {
+		throw new Error("Failed to initialize Knowledge Map renderer");
+	}
+	loadedShadowMount = g.__KM_MOUNT_IN_SHADOW__;
+	return loadedShadowMount;
+}
+
 export class KnowledgeMapView extends ItemView {
 	private plugin: KnowledgeMapPlugin;
 	private container: HTMLElement;
-	private iframeEl: HTMLIFrameElement;
+	private mountEl: HTMLElement;
 	private progressEl: HTMLElement;
 	private emptyEl: HTMLElement;
-	private messageHandler: ((event: MessageEvent) => void) | null = null;
+	private mapHandle: RendererMountHandle | null = null;
 
 	constructor(leaf: WorkspaceLeaf, plugin: KnowledgeMapPlugin) {
 		super(leaf);
@@ -32,13 +61,13 @@ export class KnowledgeMapView extends ItemView {
 	}
 
 	async onOpen(): Promise<void> {
+		this.plugin.cancelIdleRelease();
 		this.container = this.contentEl;
 		this.container.empty();
 		this.container.addClass("knowledge-map-container");
 
 		const i18n = t(this.plugin.settings.locale);
 
-		// Header Actions (Native Obsidian Icons)
 		this.addAction("search", i18n.cmd_search, () => {
 			this.focusSearch();
 		});
@@ -47,94 +76,68 @@ export class KnowledgeMapView extends ItemView {
 			await this.plugin.generateMap();
 		});
 
-		this.addAction("external-link", this.plugin.settings.locale === "en" ? "Open in Browser" : "在浏览器中打开", () => {
-			this.openInBrowser();
-		});
-
-		// 1. Create Iframe for interactive HTML
-		this.iframeEl = this.container.createEl("iframe", {
-			cls: "knowledge-map-iframe",
-		});
-		this.iframeEl.setAttribute(
-			"sandbox",
-			"allow-scripts allow-same-origin allow-popups allow-modals allow-top-navigation"
+		this.addAction(
+			"external-link",
+			this.plugin.settings.locale === "en" ? "Open in Browser" : "在浏览器中打开",
+			() => {
+				void this.openInBrowser();
+			}
 		);
 
-		// 2. Create Progress Overlay
+		this.mountEl = this.container.createDiv({
+			cls: "knowledge-map-mount",
+		});
+		this.mountEl.setCssStyles({
+			width: "100%",
+			height: "100%",
+			display: "block",
+			position: "relative",
+		});
+
 		this.progressEl = this.container.createDiv({
 			cls: "knowledge-map-progress-overlay km-hidden",
 		});
 
-		// 3. Create Empty State Container
 		this.emptyEl = this.container.createDiv({
 			cls: "knowledge-map-empty-state",
 		});
 		this.renderEmptyStateContent();
 
-		// 4. Setup Event Listeners
-		this.setupEventListeners();
-
-		// 5. Initial Render
 		await this.checkAndRender();
 	}
 
 	async onClose(): Promise<void> {
-		if (this.messageHandler) {
-			window.removeEventListener("message", this.messageHandler);
-			this.messageHandler = null;
-		}
+		this.disposeMap();
 		this.container.empty();
+		this.plugin.scheduleIdleRelease();
 	}
 
-	private setupEventListeners(): void {
-		this.messageHandler = (event: MessageEvent) => {
-			const data = event.data as Record<string, unknown> | null;
-			if (!data) return;
-			if (data.type === "km_open_note" && typeof data.url === "string") {
-				try {
-					let decodedPath = "";
-					try {
-						const urlObj = new URL(data.url);
-						const fileParam = urlObj.searchParams.get("file");
-						if (fileParam) decodedPath = decodeURIComponent(fileParam);
-					} catch {
-						const match = data.url.match(/file=([^&]+)/);
-						if (match) decodedPath = decodeURIComponent(match[1]);
-					}
+	private disposeMap(): void {
+		if (this.mapHandle) {
+			this.mapHandle.dispose();
+			this.mapHandle = null;
+		}
+	}
 
-					if (decodedPath) {
-						void this.app.workspace.openLinkText(decodedPath, "", false);
-						new Notice(`已打开笔记: ${decodedPath.split("/").pop() ?? ""}`);
-					}
-				} catch (err: unknown) {
-					console.warn("[Knowledge Map] 打开笔记失败:", err);
-				}
-			} else if (data.type === "km_theme_change" && typeof data.theme === "string") {
-				this.plugin.settings.currentTheme = data.theme;
-				void this.plugin.saveSettings();
-			} else if (data.type === "km_search_query" && typeof data.query === "string") {
-				void (async () => {
-					try {
-						const results = await this.plugin.searchTopography(data.query as string);
-						this.iframeEl.contentWindow?.postMessage({
-							type: "km_search_results",
-							query: data.query,
-							results,
-						}, "*");
-					} catch (err: unknown) {
-						const msg = err instanceof Error ? err.message : String(err);
-						this.iframeEl.contentWindow?.postMessage({
-							type: "km_search_results",
-							query: data.query,
-							results: [],
-							error: msg,
-						}, "*");
-					}
-				})();
+	private handleOpenNote(url: string): void {
+		try {
+			let decodedPath = "";
+			try {
+				const urlObj = new URL(url);
+				const fileParam = urlObj.searchParams.get("file");
+				if (fileParam) decodedPath = decodeURIComponent(fileParam);
+			} catch {
+				const match = url.match(/file=([^&]+)/);
+				if (match) decodedPath = decodeURIComponent(match[1]);
 			}
-		};
 
-		window.addEventListener("message", this.messageHandler);
+			if (decodedPath) {
+				void this.app.workspace.openLinkText(decodedPath, "", false);
+				new Notice(`已打开笔记: ${decodedPath.split("/").pop() ?? ""}`);
+			}
+		} catch (err: unknown) {
+			console.warn("[Knowledge Map] 打开笔记失败:", err);
+		}
 	}
 
 	showProgress(message: string, current: number, total: number, stageName?: string): void {
@@ -229,6 +232,7 @@ export class KnowledgeMapView extends ItemView {
 	}
 
 	private async checkAndRender(): Promise<void> {
+		await this.plugin.ensureMapStateLoaded();
 		const mapData = this.plugin.getMapData();
 		if (mapData) {
 			this.hideEmptyState();
@@ -239,10 +243,10 @@ export class KnowledgeMapView extends ItemView {
 	}
 
 	async render(): Promise<void> {
+		await this.plugin.ensureMapStateLoaded();
 		const mapData = this.plugin.getMapData();
 		if (!mapData) return;
 
-		// Ensure accurate ctime using configured YAML field or universal ctime
 		if (Array.isArray(mapData.points)) {
 			for (const pt of mapData.points) {
 				const file = this.app.vault.getAbstractFileByPath(pt.path);
@@ -255,52 +259,66 @@ export class KnowledgeMapView extends ItemView {
 			mapData.links = this.plugin.extractVaultLinks(mapData.points);
 		}
 
-		const pluginDir = this.plugin.manifest.dir ?? `${this.app.vault.configDir}/plugins/knowledge-topography`;
-		const plotlyPath = `${pluginDir}/plotly.min.js`;
-		let localPlotlyUrl: string | null = null;
-		if (await this.app.vault.adapter.exists(plotlyPath)) {
-			localPlotlyUrl = this.app.vault.adapter.getResourcePath(plotlyPath);
-		}
-
-		const html = HtmlMapGenerator.generate({
+		const bootstrapData = HtmlMapGenerator.buildBootstrapData({
 			vaultName: this.app.vault.getName(),
 			initialStyle: this.plugin.settings.currentTheme,
-			mapData: mapData,
-			localPlotlyUrl: localPlotlyUrl,
+			mapData,
 			showTimeSlider: this.plugin.settings.showTimeSlider,
 			locale: this.plugin.settings.locale === "en" ? "en" : "zh",
 		});
 
-		this.iframeEl.srcdoc = html;
+		this.disposeMap();
+		const mountInShadow = ensureShadowMount();
+		this.mapHandle = mountInShadow(
+			this.mountEl,
+			bootstrapData,
+			{
+				onOpenNote: (url: string) => {
+					this.handleOpenNote(url);
+				},
+				onThemeChange: (styleKey: string) => {
+					this.plugin.settings.currentTheme = styleKey;
+					void this.plugin.saveSettings();
+				},
+				onSearchQuery: async (query: string) => {
+					return await this.plugin.searchTopography(query);
+				},
+			},
+			HtmlMapGenerator.getRendererCss()
+		);
 	}
 
-	openInBrowser(): void {
-		const pluginDir = this.plugin.manifest.dir ?? `${this.app.vault.configDir}/plugins/knowledge-topography`;
-		const htmlPath = `${pluginDir}/knowledge_map.html`;
-		const vaultAdapter = this.app.vault.adapter as { basePath?: string; getBasePath?: () => string };
-		const basePath = vaultAdapter.basePath ?? (vaultAdapter.getBasePath ? vaultAdapter.getBasePath() : "");
-		if (basePath) {
-			const fullPath = `${basePath}/${htmlPath}`.replace(/\\/g, "/");
-			window.open(`file:///${fullPath}`);
-			new Notice(t(this.plugin.settings.locale).notice_html_opened);
+	async openInBrowser(): Promise<void> {
+		try {
+			const htmlPath = await this.plugin.exportStandaloneHtml();
+			const vaultAdapter = this.app.vault.adapter as { basePath?: string; getBasePath?: () => string };
+			const basePath = vaultAdapter.basePath ?? (vaultAdapter.getBasePath ? vaultAdapter.getBasePath() : "");
+			if (basePath) {
+				const fullPath = `${basePath}/${htmlPath}`.replace(/\\/g, "/");
+				window.open(`file:///${fullPath}`);
+				new Notice(t(this.plugin.settings.locale).notice_html_opened);
+			}
+		} catch (err: unknown) {
+			const msg = err instanceof Error ? err.message : String(err);
+			new Notice(`❌ ${msg}`, 6000);
 		}
 	}
 
 	locateNote(path: string): boolean {
-		if (!this.iframeEl || !this.iframeEl.contentWindow) return false;
-		this.iframeEl.contentWindow.postMessage({ type: "km_locate_note", path }, "*");
+		if (!this.mapHandle) return false;
+		this.mapHandle.locateNote(path);
 		return true;
 	}
 
 	focusSearch(): boolean {
-		if (!this.iframeEl || !this.iframeEl.contentWindow) return false;
-		this.iframeEl.contentWindow.postMessage({ type: "km_focus_search" }, "*");
+		if (!this.mapHandle) return false;
+		this.mapHandle.focusSearch();
 		return true;
 	}
 
 	toggleWikilinks(): boolean {
-		if (!this.iframeEl || !this.iframeEl.contentWindow) return false;
-		this.iframeEl.contentWindow.postMessage({ type: "km_toggle_wikilinks" }, "*");
+		if (!this.mapHandle) return false;
+		this.mapHandle.toggleWikilinks();
 		return true;
 	}
 }

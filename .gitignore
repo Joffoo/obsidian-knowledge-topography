@@ -12,8 +12,12 @@ release-assets/
 # Obsidian Plugin Runtime States & User Privacy Data (CRITICAL REDLINE)
 data.json
 cache.json
+cache.idx
+cache.bin
 map_state.json
+map_state.bin
 knowledge_map.html
+ort-runtime/
 *.tmp_*
 .tmp_*
 

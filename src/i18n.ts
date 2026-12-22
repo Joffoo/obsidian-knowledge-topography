@@ -83,8 +83,13 @@ export const STRINGS = {
 
 		// Section 5
 		sec_data: "缓存数据",
+		cache_precision_name: "缓存量化精度",
+		cache_precision_desc: "Int8 将磁盘缓存压缩约 8 倍（5,000 篇 1536 维约 7.7 MB），检索精度几乎无损；Float16 为无损半精度（约 15.4 MB）。切换后将在下次建图或保存缓存时生效。",
+		cache_precision_int8: "Int8 量化（推荐，体积小）",
+		cache_precision_float16: "Float16 半精度（无损，体积翻倍）",
 		cache_name: "本地缓存",
 		cache_desc: (n: number) => `已保存 ${n} 篇计算结果，改动时省时省力。`,
+		cache_desc_unloaded: "尚未加载缓存索引，正在读取元数据...",
 		clear_btn: "清空缓存",
 		clear_notice: "已清空所有缓存，下次将完整重新计算。",
 		notice_cache_auto_reset: "检测到向量模型变更或缓存维度异常，已自动重置缓存并全量重新测绘。",
@@ -93,6 +98,7 @@ export const STRINGS = {
 		ribbon_tooltip: "打开地图",
 		cmd_open: "打开地图",
 		cmd_rebuild: "重新测绘",
+		cmd_rebuild_full: "全量重排知识地图",
 		cmd_locate: "定位笔记",
 		notice_not_in_map: "当前笔记尚未收录于知识地貌中，请重新测绘地图。",
 		hud_current_loc: "当前笔记",
@@ -110,6 +116,11 @@ export const STRINGS = {
 		stage_embed: "分析内容",
 		stage_spatial: "绘制地势",
 		stage_peaks: "山峰命名",
+		local_runtime_checking: "正在检查本地 ONNX 运行时...",
+		local_runtime_downloading: (file: string, index: number, total: number, mb: string) =>
+			`正在按需下载本地运行时 (${index}/${total}): ${file} (${mb} MB)...`,
+		local_runtime_ready: "本地 ONNX 运行时已就绪。",
+		local_daemon_starting: "正在启动本地推理常驻引擎...",
 
 		// Search
 		search_placeholder: "输入内容语义寻山...",
@@ -210,8 +221,13 @@ export const STRINGS = {
 
 		// Section 5
 		sec_data: "Cached Data",
+		cache_precision_name: "Vector Cache Precision",
+		cache_precision_desc: "Int8 shrinks disk cache by ~8× (~7.7 MB for 5,000 × 1536D) with near-identical recall; Float16 stores lossless half-precision (~15.4 MB). Applies on next map build or cache save.",
+		cache_precision_int8: "Int8 Quantized (Recommended, Compact)",
+		cache_precision_float16: "Float16 Half-Precision (Lossless, 2× Size)",
 		cache_name: "Local Cache",
 		cache_desc: (n: number) => `${n} notes cached. Skips re-computation.`,
+		cache_desc_unloaded: "Cache index not yet loaded; reading metadata...",
 		clear_btn: "Clear Cache",
 		clear_notice: "Cleared all cache. Will re-analyze on next build.",
 		notice_cache_auto_reset: "Embedding model change or cache mismatch detected; resetting cache for a clean rebuild.",
@@ -220,6 +236,7 @@ export const STRINGS = {
 		ribbon_tooltip: "Open Map",
 		cmd_open: "Open Map",
 		cmd_rebuild: "Remap Topography",
+		cmd_rebuild_full: "Rebuild & Re-layout Full Map",
 		cmd_locate: "Locate Note",
 		notice_not_in_map: "Note not found in the current topography map. Try rebuilding the map.",
 		hud_current_loc: "Current Note",
@@ -237,6 +254,11 @@ export const STRINGS = {
 		stage_embed: "Analyzing Notes",
 		stage_spatial: "Plotting Contours",
 		stage_peaks: "Naming Summits",
+		local_runtime_checking: "Checking local ONNX runtime...",
+		local_runtime_downloading: (file: string, index: number, total: number, mb: string) =>
+			`Downloading local runtime (${index}/${total}): ${file} (${mb} MB)...`,
+		local_runtime_ready: "Local ONNX runtime is ready.",
+		local_daemon_starting: "Starting local inference daemon...",
 
 		// Search
 		search_placeholder: "Search landscape semantically...",

@@ -2,6 +2,8 @@ export type EmbeddingMode = "local-path" | "openai-api";
 
 export type LocaleMode = "auto" | "zh" | "en";
 
+export type CachePrecision = "int8" | "float16";
+
 export interface KnowledgeMapSettings {
 	locale: LocaleMode;
 	embeddingMode: EmbeddingMode;
@@ -19,6 +21,7 @@ export interface KnowledgeMapSettings {
 	autoLocateActiveNote: boolean;
 	showTimeSlider: boolean;
 	timeFrontmatterKey: string;
+	cachePrecision: CachePrecision;
 }
 
 export const DEFAULT_SETTINGS: KnowledgeMapSettings = {
@@ -38,6 +41,7 @@ export const DEFAULT_SETTINGS: KnowledgeMapSettings = {
 	autoLocateActiveNote: true,
 	showTimeSlider: true,
 	timeFrontmatterKey: "date",
+	cachePrecision: "int8",
 };
 
 export interface NoteItem {
@@ -65,6 +69,19 @@ export interface EmbeddingCacheStore {
 	profileKey: string | null;
 	dimension: number | null;
 	entries: Record<string, CachedEmbedding>;
+}
+
+export type CacheIndexEntry =
+	| [title: string, folderId: number, mtime: number, ctime: number]
+	| [title: string, folderId: number, mtime: number, ctime: number, explicitPath: string];
+
+export interface EmbeddingCacheIndex {
+	version: 3;
+	profileKey: string | null;
+	dimension: number | null;
+	precision: CachePrecision;
+	folders: string[];
+	entries: CacheIndexEntry[];
 }
 
 export interface Point2D {
@@ -110,7 +127,7 @@ export interface ThemeConfig {
 	hillshadeStrength: number;
 	paperTextureOpacity: number;
 	cmapColors: string[];
-	plotlyColorscale: [number, string][];
+	colorscale: [number, string][];
 	scatterPalette: string[];
 	scatterEdgeColor: string;
 	fontFamily: string;
@@ -152,6 +169,34 @@ export interface MapData {
 	minY: number;
 	maxY: number;
 	timestamp: number;
-	htmlContent?: string;
 	links?: VaultLinkItem[];
+}
+
+export type MapStateV2NameEntry = string | [string, string] | [string, string, 1];
+
+export type MapStateV2Cluster = [
+	id: number,
+	xQ: number,
+	yQ: number,
+	densityQ: number,
+	domain: string,
+	badge: string,
+	firstCtime: number
+];
+
+export interface MapStateV2 {
+	version: 2;
+	timestamp: number;
+	baseCtime: number;
+	gridWidth: number;
+	gridHeight: number;
+	gridBounds: [number, number];
+	pointBounds?: [number, number, number, number];
+	folders: string[];
+	names: MapStateV2NameEntry[];
+	coordsB64: string;
+	metaB64: string;
+	ctimeDeltasB64: string;
+	clusters: MapStateV2Cluster[];
+	links: string;
 }

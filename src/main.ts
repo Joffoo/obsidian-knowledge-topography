@@ -1,16 +1,390 @@
 import { Plugin, Notice, TFile } from "obsidian";
-import { DEFAULT_SETTINGS, KnowledgeMapSettings, MapData, NoteItem, Point2D, SemanticSearchResultItem, VaultLinkItem } from "./types";
+import { CachedEmbedding, DEFAULT_SETTINGS, KnowledgeMapSettings, MapData, MapStateV2, MapStateV2Cluster, MapStateV2NameEntry, PeakCluster, Point2D, SemanticSearchResultItem, VaultLinkItem } from "./types";
 import { KnowledgeMapSettingTab } from "./settings";
 import { KnowledgeMapView, KNOWLEDGE_MAP_VIEW_TYPE } from "./views/KnowledgeMapView";
 import { EmbeddingCacheManager, buildEmbeddingProfileKey, isValidEmbeddingVector } from "./services/cache";
-import { VaultIndexer, resolveNoteTimestamp } from "./services/indexer";
+import { VaultIndexer, NoteMetadata, resolveNoteTimestamp } from "./services/indexer";
 import { EmbeddingService } from "./services/embedding";
 import { LLMSynthesizer, ClusterSample, SynthesizeResult } from "./services/llm";
-import { SpatialComputer } from "./services/spatial";
+import { SpatialComputer, computeDensityGrid } from "./services/spatial";
 import { HtmlMapGenerator } from "./services/htmlGenerator";
 import { t, resolveLocale } from "./i18n";
 
+const MISSING_CTIME_SENTINEL = 0xffffffff;
+const DEFAULT_GRID_BOUNDS: [number, number] = [-0.15, 1.15];
+
+function quantizeUint16(value: number, min: number, max: number): number {
+	const span = max - min;
+	if (span <= 0 || !Number.isFinite(value)) return 0;
+	const ratio = Math.min(1, Math.max(0, (value - min) / span));
+	return Math.round(ratio * 65535);
+}
+
+function dequantizeUint16(q: number, min: number, max: number): number {
+	return min + (q / 65535) * (max - min);
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+	let binary = "";
+	for (let i = 0; i < bytes.length; i += 0x8000) {
+		const chunk = bytes.subarray(i, i + 0x8000);
+		binary += String.fromCharCode(...chunk);
+	}
+	return btoa(binary);
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+	const binary = atob(b64);
+	const bytes = new Uint8Array(binary.length);
+	for (let i = 0; i < binary.length; i++) {
+		bytes[i] = binary.charCodeAt(i);
+	}
+	return bytes;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isValidDensityGrid(value: unknown): value is number[][] {
+	return (
+		Array.isArray(value) &&
+		value.length > 0 &&
+		Array.isArray(value[0]) &&
+		value[0].length > 0
+	);
+}
+
+function assignClusterNotes(clusters: PeakCluster[], points: Point2D[]): void {
+	const byCluster = new Map<number, Point2D[]>();
+	for (const c of clusters) {
+		c.notes = [];
+		byCluster.set(c.id, c.notes);
+	}
+	for (const pt of points) {
+		const bucket = byCluster.get(pt.clusterId);
+		if (bucket) {
+			bucket.push(pt);
+		}
+	}
+	for (const c of clusters) {
+		c.notes.sort((a, b) => Math.hypot(a.x - c.x, a.y - c.y) - Math.hypot(b.x - c.x, b.y - c.y));
+	}
+}
+
+export function serializeMapStateV2(mapData: MapData): MapStateV2 {
+	const points = Array.isArray(mapData.points) ? mapData.points : [];
+	const gridWidth = mapData.gridWidth || 160;
+	const gridHeight = mapData.gridHeight || 160;
+	const gridBounds: [number, number] =
+		Array.isArray(mapData.gridBounds) && mapData.gridBounds.length === 2
+			? [mapData.gridBounds[0], mapData.gridBounds[1]]
+			: [DEFAULT_GRID_BOUNDS[0], DEFAULT_GRID_BOUNDS[1]];
+
+	let minPtX = Infinity;
+	let maxPtX = -Infinity;
+	let minPtY = Infinity;
+	let maxPtY = -Infinity;
+	let baseCtime = Infinity;
+
+	for (const pt of points) {
+		if (Number.isFinite(pt.x)) {
+			if (pt.x < minPtX) minPtX = pt.x;
+			if (pt.x > maxPtX) maxPtX = pt.x;
+		}
+		if (Number.isFinite(pt.y)) {
+			if (pt.y < minPtY) minPtY = pt.y;
+			if (pt.y > maxPtY) maxPtY = pt.y;
+		}
+		if (typeof pt.ctime === "number" && pt.ctime > 0 && Number.isFinite(pt.ctime) && pt.ctime < baseCtime) {
+			baseCtime = pt.ctime;
+		}
+	}
+
+	if (!Number.isFinite(baseCtime)) {
+		baseCtime = 0;
+	}
+
+	const needsPointBounds =
+		points.length > 0 &&
+		(minPtX < 0 || maxPtX > 1 || minPtY < 0 || maxPtY > 1);
+	const pMinX = needsPointBounds ? minPtX : 0;
+	const pMaxX = needsPointBounds ? (maxPtX > minPtX ? maxPtX : minPtX + 1) : 1;
+	const pMinY = needsPointBounds ? minPtY : 0;
+	const pMaxY = needsPointBounds ? (maxPtY > minPtY ? maxPtY : minPtY + 1) : 1;
+
+	const folders: string[] = [];
+	const folderToId = new Map<string, number>();
+	const pathToIdx = new Map<string, number>();
+	const names: MapStateV2NameEntry[] = [];
+
+	const coordsBytes = new Uint8Array(points.length * 4);
+	const coordsView = new DataView(coordsBytes.buffer);
+	const metaBytes = new Uint8Array(points.length * 4);
+	const metaView = new DataView(metaBytes.buffer);
+	const ctimeBytes = new Uint8Array(points.length * 4);
+	const ctimeView = new DataView(ctimeBytes.buffer);
+
+	for (let i = 0; i < points.length; i++) {
+		const pt = points[i];
+		const folder = pt.folder || "/";
+		let folderId = folderToId.get(folder);
+		if (folderId === undefined) {
+			folderId = folders.length;
+			folders.push(folder);
+			folderToId.set(folder, folderId);
+		}
+		pathToIdx.set(pt.path, i);
+
+		const prefix = folder === "/" ? "" : `${folder}/`;
+		if (prefix === "" || pt.path.startsWith(prefix)) {
+			const rel = pt.path.slice(prefix.length);
+			if (rel.endsWith(".md") && rel.slice(0, -3) === pt.title) {
+				names.push(pt.title);
+			} else {
+				names.push([rel, pt.title]);
+			}
+		} else {
+			names.push([pt.path, pt.title, 1]);
+		}
+
+		coordsView.setUint16(i * 4, quantizeUint16(pt.x, pMinX, pMaxX), true);
+		coordsView.setUint16(i * 4 + 2, quantizeUint16(pt.y, pMinY, pMaxY), true);
+		metaView.setUint16(i * 4, Math.min(65535, Math.max(0, folderId)), true);
+		metaView.setUint16(i * 4 + 2, Math.min(65535, Math.max(0, pt.clusterId)), true);
+
+		if (typeof pt.ctime === "number" && pt.ctime > 0 && Number.isFinite(pt.ctime)) {
+			const deltaSec = Math.min(
+				MISSING_CTIME_SENTINEL - 1,
+				Math.max(0, Math.round((pt.ctime - baseCtime) / 1000))
+			);
+			ctimeView.setUint32(i * 4, deltaSec, true);
+		} else {
+			ctimeView.setUint32(i * 4, MISSING_CTIME_SENTINEL, true);
+		}
+	}
+
+	const clusters: MapStateV2Cluster[] = (Array.isArray(mapData.clusters) ? mapData.clusters : []).map((c) => [
+		c.id,
+		quantizeUint16(c.x, gridBounds[0], gridBounds[1]),
+		quantizeUint16(c.y, gridBounds[0], gridBounds[1]),
+		quantizeUint16(c.density, 0, 1),
+		c.domain,
+		c.badge,
+		c.firstCtime ?? 0,
+	]);
+
+	const adj: number[][] = Array.from({ length: points.length }, () => []);
+	let hasAnyLink = false;
+	if (Array.isArray(mapData.links)) {
+		for (const link of mapData.links) {
+			const srcIdx = pathToIdx.get(link.source);
+			const tgtIdx = pathToIdx.get(link.target);
+			if (srcIdx !== undefined && tgtIdx !== undefined && srcIdx !== tgtIdx) {
+				adj[srcIdx].push(tgtIdx);
+				hasAnyLink = true;
+			}
+		}
+	}
+	const links = hasAnyLink
+		? adj.map((targets) => targets.map((idx) => idx.toString(36)).join(",")).join(";")
+		: "";
+
+	const result: MapStateV2 = {
+		version: 2,
+		timestamp: mapData.timestamp || Date.now(),
+		baseCtime,
+		gridWidth,
+		gridHeight,
+		gridBounds,
+		folders,
+		names,
+		coordsB64: bytesToBase64(coordsBytes),
+		metaB64: bytesToBase64(metaBytes),
+		ctimeDeltasB64: bytesToBase64(ctimeBytes),
+		clusters,
+		links,
+	};
+
+	if (needsPointBounds) {
+		result.pointBounds = [pMinX, pMaxX, pMinY, pMaxY];
+	}
+
+	return result;
+}
+
+export function deserializeMapState(raw: unknown): MapData | null {
+	if (!isPlainObject(raw)) return null;
+
+	if (raw.version === 2) {
+		const folders = Array.isArray(raw.folders) ? raw.folders.map((f) => String(f)) : [];
+		const names = Array.isArray(raw.names) ? (raw.names as MapStateV2NameEntry[]) : [];
+		const pointCount = names.length;
+		const gridWidth = typeof raw.gridWidth === "number" && raw.gridWidth > 0 ? raw.gridWidth : 160;
+		const gridHeight = typeof raw.gridHeight === "number" && raw.gridHeight > 0 ? raw.gridHeight : 160;
+		const gridBounds: [number, number] =
+			Array.isArray(raw.gridBounds) && raw.gridBounds.length === 2
+				? [Number(raw.gridBounds[0]), Number(raw.gridBounds[1])]
+				: [DEFAULT_GRID_BOUNDS[0], DEFAULT_GRID_BOUNDS[1]];
+		const [pMinX, pMaxX, pMinY, pMaxY] =
+			Array.isArray(raw.pointBounds) && raw.pointBounds.length === 4
+				? [
+						Number(raw.pointBounds[0]),
+						Number(raw.pointBounds[1]),
+						Number(raw.pointBounds[2]),
+						Number(raw.pointBounds[3]),
+					]
+				: [0, 1, 0, 1];
+		const baseCtime = typeof raw.baseCtime === "number" && Number.isFinite(raw.baseCtime) ? raw.baseCtime : 0;
+
+		if (
+			typeof raw.coordsB64 !== "string" ||
+			typeof raw.metaB64 !== "string" ||
+			typeof raw.ctimeDeltasB64 !== "string"
+		) {
+			return null;
+		}
+
+		const coordsBytes = base64ToBytes(raw.coordsB64);
+		const metaBytes = base64ToBytes(raw.metaB64);
+		const ctimeBytes = base64ToBytes(raw.ctimeDeltasB64);
+		const expectedBytes = pointCount * 4;
+		if (
+			coordsBytes.byteLength !== expectedBytes ||
+			metaBytes.byteLength !== expectedBytes ||
+			ctimeBytes.byteLength !== expectedBytes
+		) {
+			return null;
+		}
+
+		const coordsView = new DataView(coordsBytes.buffer, coordsBytes.byteOffset, coordsBytes.byteLength);
+		const metaView = new DataView(metaBytes.buffer, metaBytes.byteOffset, metaBytes.byteLength);
+		const ctimeView = new DataView(ctimeBytes.buffer, ctimeBytes.byteOffset, ctimeBytes.byteLength);
+
+		const points: Point2D[] = new Array(pointCount);
+		for (let i = 0; i < pointCount; i++) {
+			const folderId = metaView.getUint16(i * 4, true);
+			const clusterId = metaView.getUint16(i * 4 + 2, true);
+			const folder = folders[folderId] ?? "/";
+			const entry = names[i];
+			let path: string;
+			let title: string;
+			if (typeof entry === "string") {
+				title = entry;
+				path = folder === "/" ? `${entry}.md` : `${folder}/${entry}.md`;
+			} else if (Array.isArray(entry)) {
+				const rawName = String(entry[0] ?? "");
+				title = String(entry[1] ?? rawName);
+				path = entry[2] === 1 || folder === "/" ? rawName : `${folder}/${rawName}`;
+			} else {
+				title = "";
+				path = "";
+			}
+
+			const x = dequantizeUint16(coordsView.getUint16(i * 4, true), pMinX, pMaxX);
+			const y = dequantizeUint16(coordsView.getUint16(i * 4 + 2, true), pMinY, pMaxY);
+			const deltaSec = ctimeView.getUint32(i * 4, true);
+			const ctime = deltaSec === MISSING_CTIME_SENTINEL ? undefined : baseCtime + deltaSec * 1000;
+
+			points[i] = { path, title, folder, x, y, clusterId, ctime };
+		}
+
+		const rawClusters = Array.isArray(raw.clusters) ? raw.clusters : [];
+		const clusters: PeakCluster[] = [];
+		for (const item of rawClusters) {
+			if (!Array.isArray(item) || item.length < 6) continue;
+			clusters.push({
+				id: Number(item[0]),
+				x: dequantizeUint16(Number(item[1]), gridBounds[0], gridBounds[1]),
+				y: dequantizeUint16(Number(item[2]), gridBounds[0], gridBounds[1]),
+				density: dequantizeUint16(Number(item[3]), 0, 1),
+				domain: String(item[4]),
+				badge: String(item[5]),
+				notes: [],
+				firstCtime: typeof item[6] === "number" ? item[6] : 0,
+			});
+		}
+
+		assignClusterNotes(clusters, points);
+
+		const links: VaultLinkItem[] = [];
+		if (typeof raw.links === "string" && raw.links.length > 0) {
+			const rows = raw.links.split(";");
+			for (let srcIdx = 0; srcIdx < rows.length && srcIdx < points.length; srcIdx++) {
+				const row = rows[srcIdx];
+				if (!row) continue;
+				const srcPath = points[srcIdx].path;
+				const targets = row.split(",");
+				for (const token of targets) {
+					if (!token) continue;
+					const tgtIdx = parseInt(token, 36);
+					if (Number.isInteger(tgtIdx) && tgtIdx >= 0 && tgtIdx < points.length && tgtIdx !== srcIdx) {
+						links.push({ source: srcPath, target: points[tgtIdx].path });
+					}
+				}
+			}
+		}
+
+		const densityGrid = computeDensityGrid(points, gridWidth, gridHeight, gridBounds);
+
+		return {
+			points,
+			clusters,
+			densityGrid,
+			gridWidth,
+			gridHeight,
+			gridBounds,
+			minX: gridBounds[0],
+			maxX: gridBounds[1],
+			minY: gridBounds[0],
+			maxY: gridBounds[1],
+			timestamp: typeof raw.timestamp === "number" ? raw.timestamp : Date.now(),
+			links,
+		};
+	}
+
+	if (!Array.isArray(raw.points)) return null;
+
+	const points = raw.points as Point2D[];
+	const gridWidth = typeof raw.gridWidth === "number" && raw.gridWidth > 0 ? raw.gridWidth : 160;
+	const gridHeight = typeof raw.gridHeight === "number" && raw.gridHeight > 0 ? raw.gridHeight : 160;
+	const gridBounds: [number, number] =
+		Array.isArray(raw.gridBounds) && raw.gridBounds.length === 2
+			? [Number(raw.gridBounds[0]), Number(raw.gridBounds[1])]
+			: [DEFAULT_GRID_BOUNDS[0], DEFAULT_GRID_BOUNDS[1]];
+	const clusters: PeakCluster[] = Array.isArray(raw.clusters)
+		? (raw.clusters as PeakCluster[]).map((c) => ({
+				...c,
+				notes: Array.isArray(c.notes) ? c.notes : [],
+			}))
+		: [];
+
+	if (clusters.some((c) => c.notes.length === 0) && points.length > 0) {
+		assignClusterNotes(clusters, points);
+	}
+
+	const densityGrid = isValidDensityGrid(raw.densityGrid)
+		? raw.densityGrid
+		: computeDensityGrid(points, gridWidth, gridHeight, gridBounds);
+
+	return {
+		points,
+		clusters,
+		densityGrid,
+		gridWidth,
+		gridHeight,
+		gridBounds,
+		minX: typeof raw.minX === "number" ? raw.minX : gridBounds[0],
+		maxX: typeof raw.maxX === "number" ? raw.maxX : gridBounds[1],
+		minY: typeof raw.minY === "number" ? raw.minY : gridBounds[0],
+		maxY: typeof raw.maxY === "number" ? raw.maxY : gridBounds[1],
+		timestamp: typeof raw.timestamp === "number" ? raw.timestamp : Date.now(),
+		links: Array.isArray(raw.links) ? (raw.links as VaultLinkItem[]) : [],
+	};
+}
+
 export default class KnowledgeMapPlugin extends Plugin {
+	private static readonly IDLE_RELEASE_MS = 30_000;
 	settings: KnowledgeMapSettings;
 	cacheManager: EmbeddingCacheManager;
 	indexer: VaultIndexer;
@@ -20,6 +394,11 @@ export default class KnowledgeMapPlugin extends Plugin {
 	isGenerating = false;
 	lastErrorStack: string = "";
 	private mapData: MapData | null = null;
+	private mapStateLoaded = false;
+	private mapStateLoadPromise: Promise<void> | null = null;
+	private cacheLoadPromise: Promise<void> | null = null;
+	private releaseTimer: ReturnType<typeof setTimeout> | null = null;
+	private spatialAbortController: AbortController | null = null;
 	private statusBarItem: HTMLElement | null = null;
 	private stateFilePath: string;
 
@@ -27,14 +406,9 @@ export default class KnowledgeMapPlugin extends Plugin {
 		await this.loadSettings();
 		this.stateFilePath = `${this.manifest.dir}/map_state.json`;
 
-		// Status bar item
 		this.statusBarItem = this.addStatusBarItem();
 
-		// 1. Initialize services
-		this.cacheManager = new EmbeddingCacheManager(this.app, this);
-		await this.cacheManager.load();
-		await this.loadMapState();
-
+		this.cacheManager = new EmbeddingCacheManager(this.app, this, this.settings.cachePrecision);
 		this.indexer = new VaultIndexer(this.app, this.settings);
 		this.embeddingService = new EmbeddingService(this.app, this.settings);
 		this.llmSynthesizer = new LLMSynthesizer(this.settings);
@@ -64,7 +438,15 @@ export default class KnowledgeMapPlugin extends Plugin {
 			id: "regenerate-knowledge-map",
 			name: t(this.settings.locale).cmd_rebuild,
 			callback: () => {
-				void this.generateMap();
+				void this.generateMap(false);
+			},
+		});
+
+		this.addCommand({
+			id: "rebuild-knowledge-map-full",
+			name: t(this.settings.locale).cmd_rebuild_full,
+			callback: () => {
+				void this.generateMap(true);
 			},
 		});
 
@@ -139,9 +521,56 @@ export default class KnowledgeMapPlugin extends Plugin {
 	}
 
 	onunload(): void {
-		// Do not detach leaves in onunload per official Obsidian review guidelines
+		this.cancelIdleRelease();
+		this.spatialAbortController?.abort();
+		this.spatialAbortController = null;
 		this.embeddingService?.cancel();
 		this.llmSynthesizer?.cancel();
+	}
+
+	cancelIdleRelease(): void {
+		if (this.releaseTimer !== null) {
+			clearTimeout(this.releaseTimer);
+			this.releaseTimer = null;
+		}
+	}
+
+	scheduleIdleRelease(): void {
+		this.cancelIdleRelease();
+		if (this.isGenerating) return;
+		if (this.app.workspace.getLeavesOfType(KNOWLEDGE_MAP_VIEW_TYPE).length > 0) return;
+		this.releaseTimer = setTimeout(() => {
+			this.releaseTimer = null;
+			this.releaseMemory();
+		}, KnowledgeMapPlugin.IDLE_RELEASE_MS);
+	}
+
+	releaseMemory(): void {
+		if (this.isGenerating) return;
+		if (this.app.workspace.getLeavesOfType(KNOWLEDGE_MAP_VIEW_TYPE).length > 0) return;
+		this.mapData = null;
+		this.mapStateLoaded = false;
+		this.cacheManager.unload();
+	}
+
+	async ensureCacheLoaded(): Promise<void> {
+		if (this.cacheManager.isLoaded()) return;
+		if (!this.cacheLoadPromise) {
+			this.cacheLoadPromise = this.cacheManager.load().finally(() => {
+				this.cacheLoadPromise = null;
+			});
+		}
+		await this.cacheLoadPromise;
+	}
+
+	async ensureMapStateLoaded(): Promise<void> {
+		if (this.mapStateLoaded) return;
+		if (!this.mapStateLoadPromise) {
+			this.mapStateLoadPromise = this.loadMapState().finally(() => {
+				this.mapStateLoadPromise = null;
+			});
+		}
+		await this.mapStateLoadPromise;
 	}
 
 	async loadSettings(): Promise<void> {
@@ -151,6 +580,7 @@ export default class KnowledgeMapPlugin extends Plugin {
 
 	async saveSettings(): Promise<void> {
 		await this.saveData(this.settings);
+		if (this.cacheManager) this.cacheManager.setDefaultPrecision(this.settings.cachePrecision);
 		if (this.indexer) this.indexer.updateSettings(this.settings);
 		if (this.embeddingService) this.embeddingService.updateSettings(this.settings);
 		if (this.llmSynthesizer) this.llmSynthesizer.updateSettings(this.settings);
@@ -160,7 +590,8 @@ export default class KnowledgeMapPlugin extends Plugin {
 		try {
 			if (await this.app.vault.adapter.exists(this.stateFilePath)) {
 				const content = await this.app.vault.adapter.read(this.stateFilePath);
-				this.mapData = JSON.parse(content) as MapData;
+				const parsed: unknown = JSON.parse(content);
+				this.mapData = deserializeMapState(parsed);
 				if (this.mapData && Array.isArray(this.mapData.points)) {
 					for (const pt of this.mapData.points) {
 						const file = this.app.vault.getAbstractFileByPath(pt.path);
@@ -174,13 +605,16 @@ export default class KnowledgeMapPlugin extends Plugin {
 			}
 		} catch (e: unknown) {
 			console.warn("[Knowledge Map] 未能载入历史地图数据:", e);
+		} finally {
+			this.mapStateLoaded = true;
 		}
 	}
 
 	async saveMapState(): Promise<void> {
 		if (!this.mapData) return;
 		try {
-			await this.app.vault.adapter.write(this.stateFilePath, JSON.stringify(this.mapData));
+			const compact = serializeMapStateV2(this.mapData);
+			await this.app.vault.adapter.write(this.stateFilePath, JSON.stringify(compact));
 		} catch (e) {
 			console.error("[Knowledge Map] 保存地图状态失败:", e);
 		}
@@ -210,82 +644,60 @@ export default class KnowledgeMapPlugin extends Plugin {
 	}
 
 	async searchTopography(query: string): Promise<SemanticSearchResultItem[]> {
-		if (!this.mapData || !this.mapData.points || this.mapData.points.length === 0) {
-			throw new Error(t(this.settings.locale).search_not_built);
-		}
+		this.cancelIdleRelease();
+		try {
+			await this.ensureMapStateLoaded();
+			await this.ensureCacheLoaded();
 
-		const profileKey = buildEmbeddingProfileKey(this.settings);
-		if (this.cacheManager.size() > 0 && this.cacheManager.getProfileKey() !== profileKey) {
-			throw new Error(t(this.settings.locale).search_cache_mismatch);
-		}
-
-		const queryVector = await this.embeddingService.computeQueryEmbedding(query);
-		if (!queryVector || queryVector.length === 0) {
-			throw new Error("未能生成搜索向量。");
-		}
-
-		// Calculate cosine similarities with all cached vectors
-		const allCached = this.cacheManager.getAll();
-		const pointMap = new Map<string, (typeof this.mapData.points)[0]>();
-		for (const pt of this.mapData.points) {
-			pointMap.set(pt.path, pt);
-		}
-
-		const clusterMap = new Map<number, string>();
-		if (this.mapData.clusters) {
-			for (const c of this.mapData.clusters) {
-				clusterMap.set(c.id, c.domain);
+			if (!this.mapData || !this.mapData.points || this.mapData.points.length === 0) {
+				throw new Error(t(this.settings.locale).search_not_built);
 			}
-		}
 
-		const scoredItems: SemanticSearchResultItem[] = [];
-		let comparedCount = 0;
-		let mismatchCount = 0;
-
-		for (const cached of allCached) {
-			if (!cached.vector || cached.vector.length === 0) continue;
-			const pt = pointMap.get(cached.path);
-			if (!pt) continue;
-			if (cached.vector.length !== queryVector.length) {
-				mismatchCount++;
-				continue;
+			const profileKey = buildEmbeddingProfileKey(this.settings);
+			if (this.cacheManager.size() > 0 && this.cacheManager.getProfileKey() !== profileKey) {
+				throw new Error(t(this.settings.locale).search_cache_mismatch);
 			}
-			comparedCount++;
 
-			const sim = this.cosineSimilarity(queryVector, cached.vector);
-			scoredItems.push({
-				path: pt.path,
-				title: pt.title,
-				folder: pt.folder || "/",
-				similarity: Number(sim.toFixed(4)),
-				similarityPercent: Math.max(0, Math.min(100, Math.round(sim * 100))),
-				x: pt.x,
-				y: pt.y,
-				clusterId: pt.clusterId,
-				clusterDomain: clusterMap.get(pt.clusterId) || "未命名山峰",
+			const queryVector = await this.embeddingService.computeQueryEmbedding(query);
+			if (!queryVector || queryVector.length === 0) {
+				throw new Error("未能生成搜索向量。");
+			}
+
+			const pointMap = new Map<string, Point2D>();
+			for (const pt of this.mapData.points) {
+				pointMap.set(pt.path, pt);
+			}
+			const validPathSet = new Set<string>(pointMap.keys());
+			const searchResult = await this.cacheManager.streamSearch(queryVector, validPathSet, 8);
+
+			if (searchResult.dimensionMismatch || (pointMap.size > 0 && searchResult.comparedCount === 0)) {
+				throw new Error(t(this.settings.locale).search_cache_mismatch);
+			}
+
+			const clusterMap = new Map<number, string>();
+			if (this.mapData.clusters) {
+				for (const c of this.mapData.clusters) {
+					clusterMap.set(c.id, c.domain);
+				}
+			}
+
+			return searchResult.hits.map((hit) => {
+				const pt = pointMap.get(hit.path)!;
+				return {
+					path: pt.path,
+					title: pt.title,
+					folder: pt.folder || "/",
+					similarity: Number(hit.similarity.toFixed(4)),
+					similarityPercent: Math.max(0, Math.min(100, Math.round(hit.similarity * 100))),
+					x: pt.x,
+					y: pt.y,
+					clusterId: pt.clusterId,
+					clusterDomain: clusterMap.get(pt.clusterId) || "未命名山峰",
+				};
 			});
+		} finally {
+			this.scheduleIdleRelease();
 		}
-
-		if (mismatchCount > 0 || (pointMap.size > 0 && comparedCount === 0)) {
-			throw new Error(t(this.settings.locale).search_cache_mismatch);
-		}
-
-		scoredItems.sort((a, b) => b.similarity - a.similarity);
-		return scoredItems.slice(0, 8);
-	}
-
-	private cosineSimilarity(a: number[], b: number[]): number {
-		if (a.length !== b.length || a.length === 0) return 0;
-		let dot = 0;
-		let normA = 0;
-		let normB = 0;
-		for (let i = 0; i < a.length; i++) {
-			dot += a[i] * b[i];
-			normA += a[i] * a[i];
-			normB += b[i] * b[i];
-		}
-		if (normA <= 0 || normB <= 0) return 0;
-		return dot / (Math.sqrt(normA) * Math.sqrt(normB));
 	}
 
 	async activateView(): Promise<void> {
@@ -318,6 +730,8 @@ export default class KnowledgeMapPlugin extends Plugin {
 
 	cancelGeneration(): void {
 		this.isGenerating = false;
+		this.spatialAbortController?.abort();
+		this.spatialAbortController = null;
 		this.embeddingService.cancel();
 		this.llmSynthesizer.cancel();
 		const view = this.getActiveView();
@@ -327,6 +741,7 @@ export default class KnowledgeMapPlugin extends Plugin {
 		}
 		if (this.statusBarItem) this.statusBarItem.setText("");
 		new Notice("已取消知识地图计算任务。");
+		this.scheduleIdleRelease();
 	}
 
 	private async runSummitSynthesis(
@@ -347,25 +762,34 @@ export default class KnowledgeMapPlugin extends Plugin {
 		});
 	}
 
-	private async persistAndRenderMap(mapData: MapData, view: KnowledgeMapView | null): Promise<void> {
-		const pluginDir = this.manifest.dir ?? `${this.app.vault.configDir}/plugins/knowledge-topography`;
-		const standaloneHtml = HtmlMapGenerator.generate({
-			vaultName: this.app.vault.getName(),
-			initialStyle: this.settings.currentTheme,
-			mapData: mapData,
-			localPlotlyUrl: "./plotly.min.js",
-			showTimeSlider: this.settings.showTimeSlider,
-			locale: resolveLocale(this.settings.locale),
-		});
-		mapData.htmlContent = standaloneHtml;
-
+	async exportStandaloneHtml(): Promise<string> {
+		this.cancelIdleRelease();
 		try {
-			await this.app.vault.adapter.write(`${pluginDir}/knowledge_map.html`, standaloneHtml);
-		} catch (e) {
-			console.warn("[Knowledge Map] 写入 knowledge_map.html 失败:", e);
+			await this.ensureMapStateLoaded();
+			if (!this.mapData) {
+				throw new Error(t(this.settings.locale).search_not_built);
+			}
+			const pluginDir = this.manifest.dir ?? `${this.app.vault.configDir}/plugins/knowledge-topography`;
+			const htmlPath = `${pluginDir}/knowledge_map.html`;
+			const mapData = this.mapData;
+			mapData.links = this.extractVaultLinks(mapData.points);
+			const standaloneHtml = HtmlMapGenerator.generate({
+				vaultName: this.app.vault.getName(),
+				initialStyle: this.settings.currentTheme,
+				mapData,
+				showTimeSlider: this.settings.showTimeSlider,
+				locale: resolveLocale(this.settings.locale),
+			});
+			await this.app.vault.adapter.write(htmlPath, standaloneHtml);
+			return htmlPath;
+		} finally {
+			this.scheduleIdleRelease();
 		}
+	}
 
+	private async persistAndRenderMap(mapData: MapData, view: KnowledgeMapView | null): Promise<void> {
 		this.mapData = mapData;
+		this.mapStateLoaded = true;
 		await this.saveMapState();
 
 		if (this.statusBarItem) this.statusBarItem.setText("");
@@ -375,47 +799,68 @@ export default class KnowledgeMapPlugin extends Plugin {
 		}
 	}
 
+	private async collectClusterSamples(
+		clusters: PeakCluster[],
+		metaByPath?: Map<string, NoteMetadata>,
+		snippetByPath?: Map<string, string>
+	): Promise<ClusterSample[]> {
+		const clusterSamples: ClusterSample[] = [];
+		for (const c of clusters) {
+			const coreNotes = [];
+			for (const n of c.notes.slice(0, 10)) {
+				const origin = metaByPath?.get(n.path);
+				const cachedSnippet = snippetByPath?.get(n.path);
+				if (cachedSnippet !== undefined && origin) {
+					coreNotes.push({
+						title: n.title,
+						tags: origin.tags,
+						snippet: cachedSnippet,
+					});
+					continue;
+				}
+				const file = origin?.file ?? this.app.vault.getAbstractFileByPath(n.path);
+				if (file instanceof TFile) {
+					const meta = await this.indexer.extractNoteMetadata(file);
+					coreNotes.push({
+						title: n.title,
+						tags: meta.tags,
+						snippet: meta.snippet,
+					});
+				} else {
+					coreNotes.push({
+						title: n.title,
+						tags: origin?.tags ?? n.tags ?? [],
+						snippet: n.snippet ?? "",
+					});
+				}
+			}
+			clusterSamples.push({
+				clusterId: c.id,
+				notesCount: c.notes.length,
+				coreNotes,
+			});
+		}
+		return clusterSamples;
+	}
+
 	async renameSummitsOnly(): Promise<void> {
 		const i18n = t(this.settings.locale);
 		if (this.isGenerating) {
 			new Notice(i18n.notice_busy);
 			return;
 		}
-		if (!this.mapData || !Array.isArray(this.mapData.clusters) || this.mapData.clusters.length === 0) {
-			new Notice(i18n.notice_rename_requires_map);
-			return;
-		}
 
 		const view = this.getActiveView();
+		this.cancelIdleRelease();
 		this.isGenerating = true;
 
 		try {
-			const clusterSamples: ClusterSample[] = [];
-			for (const c of this.mapData.clusters) {
-				const coreNotes = [];
-				for (const n of c.notes.slice(0, 10)) {
-					const file = this.app.vault.getAbstractFileByPath(n.path);
-					if (file instanceof TFile) {
-						const meta = await this.indexer.extractNoteMetadata(file);
-						coreNotes.push({
-							title: n.title,
-							tags: meta.tags,
-							snippet: meta.snippet,
-						});
-					} else {
-						coreNotes.push({
-							title: n.title,
-							tags: n.tags ?? [],
-							snippet: n.snippet ?? "",
-						});
-					}
-				}
-				clusterSamples.push({
-					clusterId: c.id,
-					notesCount: c.notes.length,
-					coreNotes,
-				});
+			await this.ensureMapStateLoaded();
+			if (!this.mapData || !Array.isArray(this.mapData.clusters) || this.mapData.clusters.length === 0) {
+				new Notice(i18n.notice_rename_requires_map);
+				return;
 			}
+			const clusterSamples = await this.collectClusterSamples(this.mapData.clusters);
 
 			const synthResult = await this.runSummitSynthesis(
 				clusterSamples,
@@ -470,26 +915,28 @@ export default class KnowledgeMapPlugin extends Plugin {
 			new Notice(`❌ ${errMsg}`, 8000);
 		} finally {
 			this.isGenerating = false;
+			this.scheduleIdleRelease();
 		}
 	}
 
-	async generateMap(): Promise<void> {
+	async generateMap(forceFullRebuild = false): Promise<void> {
 		const i18n = t(this.settings.locale);
 		if (this.isGenerating) {
 			new Notice(i18n.notice_busy);
 			return;
 		}
 		const view = this.getActiveView();
+		this.cancelIdleRelease();
 		this.isGenerating = true;
 
 		try {
-			// Step 1: Scan Vault Notes
+			await this.ensureCacheLoaded();
 			if (this.statusBarItem) this.statusBarItem.setText("🗺️ 知识地图: 正在扫描笔记...");
-			const notes = await this.indexer.scanNotes((curr, total, msg) => {
+			const allMetas = this.indexer.scanMetadata((curr, total, msg) => {
 				if (view) view.showProgress(msg, curr, total, "阶段 1/4 · 笔记扫描");
 				if (this.statusBarItem) this.statusBarItem.setText(`🗺️ 知识地图: 正在扫描笔记 (${curr}/${total})`);
 			});
-			if (notes.length < 3) {
+			if (allMetas.length < 3) {
 				new Notice("有效笔记不足（至少需 3 篇），无法构建语义地貌图。");
 				if (view) {
 					view.hideProgress();
@@ -504,134 +951,220 @@ export default class KnowledgeMapPlugin extends Plugin {
 			if (profileCheck.reset && profileCheck.previousCount > 0) {
 				new Notice(i18n.notice_cache_auto_reset, 6000);
 			}
-			const vaultPaths = new Set(this.app.vault.getMarkdownFiles().map((f) => f.path));
-			const prunedCount = this.cacheManager.pruneMissingPaths(vaultPaths);
+			const metaByPath = new Map<string, NoteMetadata>();
+			for (const meta of allMetas) {
+				metaByPath.set(meta.path, meta);
+			}
+			const allowedPaths = new Set<string>(metaByPath.keys());
+			const prunedCount = this.cacheManager.pruneMissingPaths(allowedPaths);
 			let cacheDirty = profileCheck.reset || prunedCount > 0;
 
-			// Step 2: Identify missing embeddings (Incremental Cache)
-			const notesToCompute: NoteItem[] = [];
-			for (const note of notes) {
-				if (!this.cacheManager.hasValid(note.path, note.mtime, profileKey)) {
-					notesToCompute.push(note);
+			const metasToCompute: NoteMetadata[] = [];
+			for (const meta of allMetas) {
+				if (!this.cacheManager.hasValid(meta.path, meta.mtime, profileKey)) {
+					metasToCompute.push(meta);
 				}
 			}
 
-			// Step 3: Compute Embeddings
-			if (notesToCompute.length > 0) {
-				const computedMap = await this.embeddingService.computeEmbeddings(
-					notesToCompute,
+			const snippetByPath = new Map<string, string>();
+			const emptyPaths = new Set<string>();
+			const changedPaths = new Set<string>();
+
+			if (metasToCompute.length > 0) {
+				const notesToCompute = await this.indexer.readSnippetsForNotes(
+					metasToCompute,
 					(curr, total, msg) => {
-						if (view) view.showProgress(msg, curr, total, "阶段 2/4 · 向量提取与本地推理");
+						if (view) view.showProgress(msg, curr, total, "阶段 1/4 · 读取变更笔记");
 						if (this.statusBarItem) {
-							this.statusBarItem.setText(`🗺️ 知识地图: 向量计算 (${curr}/${total})`);
+							this.statusBarItem.setText(`🗺️ 知识地图: 读取变更笔记 (${curr}/${total})`);
 						}
 					}
 				);
+				if (!this.isGenerating) return;
 
-				let batchDim: number | null = null;
-				const validComputed = new Map<string, number[]>();
-				for (const [path, vec] of computedMap.entries()) {
-					if (!isValidEmbeddingVector(vec)) {
-						throw new Error(`模型返回了无效向量（${path}），请检查嵌入配置。`);
-					}
-					if (batchDim === null) {
-						batchDim = vec.length;
-					} else if (vec.length !== batchDim) {
-						throw new Error(
-							`单次计算返回了混合向量维度（${batchDim} 与 ${vec.length}），请检查嵌入配置。`
-						);
-					}
-					validComputed.set(path, vec);
+				const nonEmptyPaths = new Set<string>();
+				for (const note of notesToCompute) {
+					nonEmptyPaths.add(note.path);
+					snippetByPath.set(note.path, note.contentSnippet);
 				}
-
-				const existingDim = this.cacheManager.getDimension();
-				if (batchDim !== null && existingDim !== null && batchDim !== existingDim) {
-					this.cacheManager.resetForProfile(profileKey);
-					new Notice(i18n.notice_cache_auto_reset, 6000);
-					const remainingNotes = notes.filter((n) => !validComputed.has(n.path));
-					if (remainingNotes.length > 0) {
-						const remainingMap = await this.embeddingService.computeEmbeddings(
-							remainingNotes,
-							(curr, total, msg) => {
-								if (view) view.showProgress(msg, curr, total, "阶段 2/4 · 向量提取与本地推理");
-								if (this.statusBarItem) {
-									this.statusBarItem.setText(`🗺️ 知识地图: 向量计算 (${curr}/${total})`);
-								}
-							}
-						);
-						for (const [path, vec] of remainingMap.entries()) {
-							if (!isValidEmbeddingVector(vec)) {
-								throw new Error(`模型返回了无效向量（${path}），请检查嵌入配置。`);
-							}
-							if (vec.length !== batchDim) {
-								throw new Error(
-									`重算返回了混合向量维度（${batchDim} 与 ${vec.length}），请检查嵌入配置。`
-								);
-							}
-							validComputed.set(path, vec);
+				for (const meta of metasToCompute) {
+					if (!nonEmptyPaths.has(meta.path)) {
+						emptyPaths.add(meta.path);
+						allowedPaths.delete(meta.path);
+						if (this.cacheManager.getMeta(meta.path)) {
+							this.cacheManager.remove(meta.path);
+							cacheDirty = true;
 						}
 					}
 				}
 
-				const noteByPath = new Map(notes.map((n) => [n.path, n]));
-				for (const [path, vec] of validComputed.entries()) {
-					const targetNote = noteByPath.get(path);
-					if (targetNote) {
-						this.cacheManager.set(path, {
-							path,
-							title: targetNote.title,
-							folder: targetNote.folder,
-							mtime: targetNote.mtime,
-							ctime: targetNote.ctime,
-							vector: vec,
-						});
+				if (notesToCompute.length > 0) {
+					const computedMap = await this.embeddingService.computeEmbeddings(
+						notesToCompute,
+						(curr, total, msg) => {
+							if (view) view.showProgress(msg, curr, total, "阶段 2/4 · 向量提取与本地推理");
+							if (this.statusBarItem) {
+								this.statusBarItem.setText(`🗺️ 知识地图: 向量计算 (${curr}/${total})`);
+							}
+						}
+					);
+
+					let batchDim: number | null = null;
+					const validComputed = new Map<string, number[]>();
+					for (const [path, vec] of computedMap.entries()) {
+						if (!isValidEmbeddingVector(vec)) {
+							throw new Error(`模型返回了无效向量（${path}），请检查嵌入配置。`);
+						}
+						if (batchDim === null) {
+							batchDim = vec.length;
+						} else if (vec.length !== batchDim) {
+							throw new Error(
+								`单次计算返回了混合向量维度（${batchDim} 与 ${vec.length}），请检查嵌入配置。`
+							);
+						}
+						validComputed.set(path, vec);
 					}
+
+					const existingDim = this.cacheManager.getDimension();
+					if (batchDim !== null && existingDim !== null && batchDim !== existingDim) {
+						this.cacheManager.resetForProfile(profileKey);
+						new Notice(i18n.notice_cache_auto_reset, 6000);
+						const remainingMetas = allMetas.filter(
+							(m) => !validComputed.has(m.path) && !emptyPaths.has(m.path)
+						);
+						if (remainingMetas.length > 0) {
+							const remainingNotes = await this.indexer.readSnippetsForNotes(
+								remainingMetas,
+								(curr, total, msg) => {
+									if (view) view.showProgress(msg, curr, total, "阶段 1/4 · 读取全部笔记");
+									if (this.statusBarItem) {
+										this.statusBarItem.setText(`🗺️ 知识地图: 读取笔记 (${curr}/${total})`);
+									}
+								}
+							);
+							if (!this.isGenerating) return;
+
+							const remainingNonEmpty = new Set<string>();
+							for (const note of remainingNotes) {
+								remainingNonEmpty.add(note.path);
+								snippetByPath.set(note.path, note.contentSnippet);
+							}
+							for (const meta of remainingMetas) {
+								if (!remainingNonEmpty.has(meta.path)) {
+									emptyPaths.add(meta.path);
+									allowedPaths.delete(meta.path);
+								}
+							}
+
+							if (remainingNotes.length > 0) {
+								const remainingMap = await this.embeddingService.computeEmbeddings(
+									remainingNotes,
+									(curr, total, msg) => {
+										if (view) view.showProgress(msg, curr, total, "阶段 2/4 · 向量提取与本地推理");
+										if (this.statusBarItem) {
+											this.statusBarItem.setText(`🗺️ 知识地图: 向量计算 (${curr}/${total})`);
+										}
+									}
+								);
+								for (const [path, vec] of remainingMap.entries()) {
+									if (!isValidEmbeddingVector(vec)) {
+										throw new Error(`模型返回了无效向量（${path}），请检查嵌入配置。`);
+									}
+									if (vec.length !== batchDim) {
+										throw new Error(
+											`重算返回了混合向量维度（${batchDim} 与 ${vec.length}），请检查嵌入配置。`
+										);
+									}
+									validComputed.set(path, vec);
+								}
+							}
+						}
+					}
+
+					for (const [path, vec] of validComputed.entries()) {
+						const targetMeta = metaByPath.get(path);
+						if (targetMeta) {
+							changedPaths.add(path);
+							this.cacheManager.set(path, {
+								path,
+								title: targetMeta.title,
+								folder: targetMeta.folder,
+								mtime: targetMeta.mtime,
+								ctime: targetMeta.ctime,
+								vector: vec,
+							});
+						}
+					}
+					cacheDirty = true;
 				}
-				cacheDirty = true;
 			}
 
-			if (cacheDirty) {
-				await this.cacheManager.save();
+			const precisionChanged =
+				this.cacheManager.size() > 0 &&
+				this.cacheManager.getPrecision() !== this.settings.cachePrecision;
+			if (cacheDirty || precisionChanged) {
+				await this.cacheManager.save(this.settings.cachePrecision);
 			}
 
-			// Collect all valid embeddings with folder and ctime info
-			const allCached = this.cacheManager.getAll().filter((c) =>
-				notes.some((n) => n.path === c.path)
-			).map((c) => {
-				const n = notes.find((item) => item.path === c.path);
-				return {
-					...c,
-					ctime: n?.ctime || c.ctime || n?.mtime || c.mtime,
-					folder: n?.folder || c.folder || "/",
-				};
-			});
-
-			if (allCached.length < 3) {
-				throw new Error("计算后有效向量不足，请检查嵌入配置。");
+			if (!forceFullRebuild) {
+				await this.ensureMapStateLoaded();
 			}
+			const previousMapData = forceFullRebuild ? null : this.mapData;
 
-			// Step 4: Spatial Computation (UMAP + 2D KDE)
-			if (this.statusBarItem) this.statusBarItem.setText("🗺️ 知识地图: 正在计算地貌等高线...");
-			if (view) view.showProgress("正在进行 2D 自适应降维与 80 层地貌等高线拟合...", 80, 100, "阶段 3/4 · 空间拓扑与地貌计算");
-			const mapData = this.spatialComputer.computeMapData(
-				allCached,
-				this.settings.contourLevels
-			);
+			let mapData: MapData;
+			let includedCount = 0;
+			let cachedForCompute: CachedEmbedding[] | null = null;
+			const spatialController = new AbortController();
+			this.spatialAbortController = spatialController;
+			try {
+				cachedForCompute = (await this.cacheManager.loadVectorsForCompute(allowedPaths)).map((c) => {
+					const meta = metaByPath.get(c.path);
+					return {
+						...c,
+						ctime: meta?.ctime || c.ctime || meta?.mtime || c.mtime,
+						folder: meta?.folder || c.folder || "/",
+					};
+				});
+				includedCount = cachedForCompute.length;
+
+				if (includedCount < 3) {
+					throw new Error("计算后有效向量不足，请检查嵌入配置。");
+				}
+				if (!this.isGenerating) return;
+
+				if (this.statusBarItem) this.statusBarItem.setText("🗺️ 知识地图: 正在计算地貌等高线...");
+				if (view) view.showProgress("正在进行 2D 空间布局与等高线拟合...", 80, 100, "阶段 3/4 · 空间拓扑与地貌计算");
+				mapData = await this.spatialComputer.computeMapDataAsync(
+					cachedForCompute,
+					this.settings.contourLevels,
+					{
+						previousMapData,
+						changedPaths,
+						forceFullRebuild,
+						signal: spatialController.signal,
+						onProgress: (pct, msg) => {
+							if (!this.isGenerating) return;
+							const mapped = Math.min(94, 78 + Math.round((pct / 100) * 16));
+							if (view) view.showProgress(msg, mapped, 100, "阶段 3/4 · 空间拓扑与地貌计算");
+							if (this.statusBarItem) this.statusBarItem.setText(`🗺️ 知识地图: ${msg}`);
+						},
+					}
+				);
+				if (!this.isGenerating) return;
+			} finally {
+				if (this.spatialAbortController === spatialController) {
+					this.spatialAbortController = null;
+				}
+				cachedForCompute = null;
+				this.cacheManager.releaseVectors();
+			}
 			mapData.links = this.extractVaultLinks(mapData.points);
 
-			// Step 5: LLM Domain Synthesis
-			const clusterSamples = mapData.clusters.map((c) => ({
-				clusterId: c.id,
-				notesCount: c.notes.length,
-				coreNotes: c.notes.slice(0, 10).map((n) => {
-					const origin = notes.find((item) => item.path === n.path);
-					return {
-						title: n.title,
-						tags: origin?.tags || [],
-						snippet: origin?.contentSnippet || "",
-					};
-				}),
-			}));
+			const clusterSamples = await this.collectClusterSamples(
+				mapData.clusters,
+				metaByPath,
+				snippetByPath
+			);
 
 			const synthResult = await this.runSummitSynthesis(
 				clusterSamples,
@@ -653,16 +1186,16 @@ export default class KnowledgeMapPlugin extends Plugin {
 			await this.persistAndRenderMap(mapData, view);
 
 			if (synthResult.source === "llm" || synthResult.failureCategory === "not-configured") {
-				new Notice(`✅ 知识地图生成成功！共收录 ${allCached.length} 篇笔记。`);
+				new Notice(`✅ 知识地图生成成功！共收录 ${includedCount} 篇笔记。`);
 			} else if (synthResult.source === "partial-fallback") {
 				const reason = synthResult.failureMessage || synthResult.failureCategory || "unknown";
 				new Notice(
-					i18n.notice_map_ok_llm_partial(allCached.length, synthResult.fallbackCount, reason),
+					i18n.notice_map_ok_llm_partial(includedCount, synthResult.fallbackCount, reason),
 					9000
 				);
 			} else {
 				const reason = synthResult.failureMessage || synthResult.failureCategory || "unknown";
-				new Notice(i18n.notice_map_ok_llm_fallback(allCached.length, reason), 10000);
+				new Notice(i18n.notice_map_ok_llm_fallback(includedCount, reason), 10000);
 			}
 		} catch (err: unknown) {
 			if (!this.isGenerating) return;
@@ -677,6 +1210,7 @@ export default class KnowledgeMapPlugin extends Plugin {
 			}
 		} finally {
 			this.isGenerating = false;
+			this.scheduleIdleRelease();
 		}
 	}
 }

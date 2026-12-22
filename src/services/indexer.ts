@@ -1,8 +1,18 @@
 import { App, TFile } from "obsidian";
 import { NoteItem, KnowledgeMapSettings } from "../types";
 
+export interface NoteMetadata {
+	file: TFile;
+	path: string;
+	title: string;
+	folder: string;
+	mtime: number;
+	ctime: number;
+	size: number;
+	tags: string[];
+}
+
 export function resolveNoteTimestamp(app: App, file: TFile, yamlField?: string): number {
-	// 1. 若指定了 YAML 字段，尝试从笔记 frontmatter 读取
 	const field = yamlField?.trim();
 	if (field) {
 		const fileCache = app.metadataCache.getFileCache(file);
@@ -19,7 +29,6 @@ export function resolveNoteTimestamp(app: App, file: TFile, yamlField?: string):
 		}
 	}
 
-	// 2. 通用方法：直接使用文件的创建时间 ctime（兜底使用修改时间 mtime）
 	return file.stat.ctime > 0 ? file.stat.ctime : (file.stat.mtime || Date.now());
 }
 
@@ -36,64 +45,106 @@ export class VaultIndexer {
 		this.settings = settings;
 	}
 
-	async scanNotes(
+	scanMetadata(
 		onProgress?: (current: number, total: number, message: string) => void
-	): Promise<NoteItem[]> {
+	): NoteMetadata[] {
 		const files = this.app.vault.getMarkdownFiles();
-		const excludedList = this.settings.excludedFolders
-			.split(/[,，\n\r]+/)
-			.map((s) => s.trim().replace(/^\/+|\/+$/g, ""))
-			.filter((s) => s.length > 0);
-
-		const result: NoteItem[] = [];
+		const excludedList = this.parseExcludedFolders();
+		const result: NoteMetadata[] = [];
 		const total = files.length;
 
 		for (let i = 0; i < total; i++) {
 			const file = files[i];
 
-			if (onProgress && (i % 10 === 0 || i === total - 1)) {
-				onProgress(i + 1, total, `正在扫描与提取笔记 (${i + 1}/${total}): ${file.basename}`);
+			if (onProgress && (i % 200 === 0 || i === total - 1)) {
+				onProgress(i + 1, total, `正在扫描笔记元数据 (${i + 1}/${total}): ${file.basename}`);
 			}
 
 			if (this.isExcluded(file.path, excludedList)) {
 				continue;
 			}
 
-			const { tags, snippet } = await this.extractNoteMetadata(file);
-			if (snippet.trim().length === 0) {
-				continue;
-			}
-
-			// Note timestamp extraction (custom YAML field or universal ctime)
-			const ctime = resolveNoteTimestamp(this.app, file, this.settings.timeFrontmatterKey);
-
 			const folderName = file.parent && file.parent.path ? file.parent.path : "/";
+			const ctime = resolveNoteTimestamp(this.app, file, this.settings.timeFrontmatterKey);
+			const tags = this.extractTagsFromCache(file);
 
 			result.push({
+				file,
 				path: file.path,
 				title: file.basename,
 				folder: folderName,
 				mtime: file.stat.mtime,
-				ctime: ctime,
+				ctime,
 				size: file.stat.size,
-				contentSnippet: snippet,
 				tags,
 			});
 		}
 
 		if (onProgress) {
-			onProgress(total, total, `笔记扫描完成，共筛选出 ${result.length} 篇有效笔记`);
+			onProgress(total, total, `元数据扫描完成，共发现 ${result.length} 篇候选笔记`);
 		}
 
 		return result;
 	}
 
-	async extractNoteMetadata(file: TFile): Promise<{ tags: string[]; snippet: string }> {
+	async extractSnippetForFile(file: TFile): Promise<string> {
 		const text = await this.app.vault.read(file);
 		const cleanContent = this.cleanMarkdown(text);
-		const snippet = cleanContent.slice(0, this.settings.maxCharsPerNote);
+		return cleanContent.slice(0, this.settings.maxCharsPerNote);
+	}
 
-		// Extract tags from Obsidian metadata cache
+	async readSnippetsForNotes(
+		notes: NoteMetadata[],
+		onProgress?: (current: number, total: number, message: string) => void
+	): Promise<NoteItem[]> {
+		const result: NoteItem[] = [];
+		const total = notes.length;
+
+		for (let i = 0; i < total; i++) {
+			const meta = notes[i];
+
+			if (onProgress && (i % 10 === 0 || i === total - 1)) {
+				onProgress(i + 1, total, `正在读取与清洗笔记 (${i + 1}/${total}): ${meta.title}`);
+			}
+
+			const snippet = await this.extractSnippetForFile(meta.file);
+			if (snippet.trim().length === 0) {
+				continue;
+			}
+
+			result.push({
+				path: meta.path,
+				title: meta.title,
+				folder: meta.folder,
+				mtime: meta.mtime,
+				ctime: meta.ctime,
+				size: meta.size,
+				contentSnippet: snippet,
+				tags: meta.tags,
+			});
+		}
+
+		if (onProgress && total > 0) {
+			onProgress(total, total, `笔记读取完成，共筛选出 ${result.length} 篇有效笔记`);
+		}
+
+		return result;
+	}
+
+	async scanNotes(
+		onProgress?: (current: number, total: number, message: string) => void
+	): Promise<NoteItem[]> {
+		const metas = this.scanMetadata();
+		return await this.readSnippetsForNotes(metas, onProgress);
+	}
+
+	async extractNoteMetadata(file: TFile): Promise<{ tags: string[]; snippet: string }> {
+		const snippet = await this.extractSnippetForFile(file);
+		const tags = this.extractTagsFromCache(file);
+		return { tags, snippet };
+	}
+
+	private extractTagsFromCache(file: TFile): string[] {
 		const fileCache = this.app.metadataCache.getFileCache(file);
 		const rawTags: string[] = [];
 		if (fileCache?.tags) {
@@ -109,11 +160,16 @@ export class VaultIndexer {
 				for (const t of fmTags.split(/[\s,]+/)) if (t.trim()) rawTags.push(t.trim());
 			}
 		}
-		const tags = Array.from(
+		return Array.from(
 			new Set(rawTags.map((t) => t.replace(/^#/, "").trim()))
 		).filter((t) => t.length > 0).slice(0, 5);
+	}
 
-		return { tags, snippet };
+	private parseExcludedFolders(): string[] {
+		return this.settings.excludedFolders
+			.split(/[,，\n\r]+/)
+			.map((s) => s.trim().replace(/^\/+|\/+$/g, ""))
+			.filter((s) => s.length > 0);
 	}
 
 	private isExcluded(path: string, excludedList: string[]): boolean {
@@ -130,7 +186,6 @@ export class VaultIndexer {
 	private cleanMarkdown(raw: string): string {
 		let text = raw;
 
-		// 1. Remove YAML frontmatter
 		if (text.startsWith("---")) {
 			const endIdx = text.indexOf("\n---", 3);
 			if (endIdx !== -1) {
@@ -138,27 +193,14 @@ export class VaultIndexer {
 			}
 		}
 
-		// 2. Remove code blocks
 		text = text.replace(/```[\s\S]*?```/g, " ");
-
-		// 3. Remove inline code
 		text = text.replace(/`[^`]+`/g, " ");
-
-		// 4. Remove images
 		text = text.replace(/!\[\[.*?\]\]/g, " ");
 		text = text.replace(/!\[.*?\]\(.*?\)/g, " ");
-
-		// 5. Clean wikilinks [[Page|Alias]] -> Alias or Page
 		text = text.replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2");
 		text = text.replace(/\[\[([^\]]+)\]\]/g, "$1");
-
-		// 6. Clean standard markdown links [text](url) -> text
 		text = text.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
-
-		// 7. Remove markdown headers (#, ##, etc.)
 		text = text.replace(/^#+\s+/gm, " ");
-
-		// 8. Collapse whitespace
 		text = text.replace(/\s+/g, " ").trim();
 
 		return text;

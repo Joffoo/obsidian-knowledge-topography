@@ -1,213 +1,412 @@
-#!/usr/bin/env node
-/**
- * Knowledge Map - Standalone Local Embedding Inference Runner
- * Runs in pure Node.js background process without Chromium renderer origin/WASM sandbox restrictions.
- */
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const readline = require("readline");
+const { pathToFileURL } = require("url");
+const { Tokenizer } = require("./local_tokenizer.js");
 
-const fs = require('fs');
-const path = require('path');
-const { pathToFileURL } = require('url');
+if (process.platform === "win32") {
+	if (process.stdout._handle && process.stdout._handle.setBlocking) {
+		process.stdout._handle.setBlocking(true);
+	}
+}
 
-// Force UTF-8 on Windows
-if (process.platform === 'win32') {
-    if (process.stdout._handle && process.stdout._handle.setBlocking) {
-        process.stdout._handle.setBlocking(true);
-    }
+const DEFAULT_IDLE_MS = 60000;
+const DEFAULT_BATCH_SIZE = 8;
+const DEFAULT_MAX_SEQ_LEN = 96;
+
+let cachedOrt = null;
+let cachedRuntimeDir = "";
+let cachedModelDir = "";
+let cachedTokenizer = null;
+let cachedSession = null;
+
+function emit(obj, reqId) {
+	const payload = reqId !== undefined ? Object.assign({ id: reqId }, obj) : obj;
+	process.stdout.write(JSON.stringify(payload) + "\n");
+}
+
+function emitError(err, reqId, useStderr) {
+	const message = err && err.message ? err.message : String(err);
+	const payload = reqId !== undefined ? { id: reqId, type: "error", message } : { type: "error", message };
+	if (useStderr) {
+		process.stderr.write(JSON.stringify(payload) + "\n");
+	} else {
+		process.stdout.write(JSON.stringify(payload) + "\n");
+	}
+}
+
+function resolveRuntimeDir(request) {
+	if (request.runtimeDir) {
+		return request.runtimeDir;
+	}
+	const pluginDir = request.pluginDir || __dirname;
+	return path.join(pluginDir, "ort-runtime");
+}
+
+function ensureOrt(runtimeDir) {
+	if (cachedOrt && cachedRuntimeDir === runtimeDir) {
+		return cachedOrt;
+	}
+	const ortNodePath = path.join(runtimeDir, "ort.node.min.js");
+	if (!fs.existsSync(ortNodePath)) {
+		throw new Error(`ort.node.min.js not found in ${runtimeDir}`);
+	}
+	const ort = require(ortNodePath);
+	const cpuCount = typeof os.availableParallelism === "function" ? os.availableParallelism() : os.cpus().length;
+	ort.env.wasm.wasmPaths = pathToFileURL(runtimeDir).href.replace(/\/?$/, "/");
+	ort.env.wasm.numThreads = Math.min(4, Math.max(1, cpuCount));
+	ort.env.wasm.proxy = false;
+	globalThis[Symbol.for("onnxruntime")] = ort;
+	cachedOrt = ort;
+	cachedRuntimeDir = runtimeDir;
+	return ort;
+}
+
+function findOnnxModelFile(modelDir) {
+	const candidates = [
+		path.join(modelDir, "onnx", "model_quantized.onnx"),
+		path.join(modelDir, "model_quantized.onnx"),
+		path.join(modelDir, "onnx", "model_int8.onnx"),
+		path.join(modelDir, "model_int8.onnx"),
+		path.join(modelDir, "onnx", "model.onnx"),
+		path.join(modelDir, "model.onnx"),
+	];
+	for (let i = 0; i < candidates.length; i++) {
+		if (fs.existsSync(candidates[i])) {
+			return candidates[i];
+		}
+	}
+	return "";
+}
+
+async function ensureModelLoaded(modelDir, runtimeDir, reqId) {
+	if (!modelDir || !fs.existsSync(modelDir)) {
+		throw new Error(`Model directory not found: ${modelDir}`);
+	}
+
+	const ort = ensureOrt(runtimeDir);
+
+	if (cachedModelDir === modelDir && cachedTokenizer && cachedSession) {
+		return { ort, tokenizer: cachedTokenizer, session: cachedSession };
+	}
+
+	const tokenizerPath = path.join(modelDir, "tokenizer.json");
+	if (!fs.existsSync(tokenizerPath)) {
+		throw new Error(`tokenizer.json not found in ${modelDir}`);
+	}
+
+	emit({ type: "status", message: "正在加载分词器..." }, reqId);
+	const tokenizerRaw = fs.readFileSync(tokenizerPath, "utf8");
+	const tokenizer = Tokenizer.fromJson(tokenizerRaw);
+
+	const selectedOnnx = findOnnxModelFile(modelDir);
+	if (!selectedOnnx) {
+		throw new Error(`在目录 ${modelDir} 中未找到可用的 ONNX 模型文件 (model_quantized.onnx 或 model.onnx)`);
+	}
+
+	emit({ type: "status", message: `正在加载 ONNX 权重 (${path.basename(selectedOnnx)})...` }, reqId);
+	const modelBuffer = fs.readFileSync(selectedOnnx);
+	const session = await ort.InferenceSession.create(modelBuffer);
+
+	if (cachedSession && typeof cachedSession.release === "function") {
+		try {
+			await cachedSession.release();
+		} catch {
+		}
+	}
+
+	cachedModelDir = modelDir;
+	cachedTokenizer = tokenizer;
+	cachedSession = session;
+	return { ort, tokenizer, session };
+}
+
+function normalizeVector(pooled, hiddenDim) {
+	let normSq = 0;
+	for (let d = 0; d < hiddenDim; d++) {
+		const v = pooled[d];
+		normSq += v * v;
+	}
+	const norm = Math.sqrt(normSq) || 1;
+	const vector = new Array(hiddenDim);
+	for (let d = 0; d < hiddenDim; d++) {
+		vector[d] = Number((pooled[d] / norm).toFixed(6));
+	}
+	return vector;
+}
+
+async function runEmbedRequest(request, reqId) {
+	const notes = Array.isArray(request.notes) ? request.notes : [];
+	const total = notes.length;
+	if (total === 0) {
+		emit({ type: "done", count: 0 }, reqId);
+		return;
+	}
+
+	const modelDir = request.modelDir;
+	const runtimeDir = resolveRuntimeDir(request);
+	const { ort, tokenizer, session } = await ensureModelLoaded(modelDir, runtimeDir, reqId);
+
+	const batchSize = typeof request.batchSize === "number" && request.batchSize > 0
+		? Math.floor(request.batchSize)
+		: DEFAULT_BATCH_SIZE;
+	const maxSeqLen = typeof request.maxLength === "number" && request.maxLength > 0
+		? Math.floor(request.maxLength)
+		: DEFAULT_MAX_SEQ_LEN;
+
+	emit({ type: "start", total }, reqId);
+
+	const prepared = new Array(total);
+	for (let i = 0; i < total; i++) {
+		const item = notes[i];
+		const text = `${item.title || ""}\n${item.text || ""}`;
+		prepared[i] = { item, text, approxLen: text.length };
+	}
+	prepared.sort((a, b) => a.approxLen - b.approxLen);
+
+	const needsTokenTypeIds = Array.isArray(session.inputNames) && session.inputNames.includes("token_type_ids");
+	const startTime = Date.now();
+	let processedCount = 0;
+
+	for (let i = 0; i < total; i += batchSize) {
+		const end = Math.min(i + batchSize, total);
+		const bSize = end - i;
+		const texts = new Array(bSize);
+		for (let b = 0; b < bSize; b++) {
+			texts[b] = prepared[i + b].text;
+		}
+
+		const enc = tokenizer.encodeBatch(texts, {
+			padding: true,
+			truncation: true,
+			max_length: maxSeqLen,
+		});
+
+		const seqLen = enc.seqLen;
+		const rawIds = enc.input_ids.data;
+		const rawMask = enc.attention_mask.data;
+		const elemCount = rawIds.length;
+
+		const inputIdsArray = new BigInt64Array(elemCount);
+		const attentionMaskArray = new BigInt64Array(elemCount);
+		for (let k = 0; k < elemCount; k++) {
+			inputIdsArray[k] = BigInt(rawIds[k]);
+			attentionMaskArray[k] = BigInt(rawMask[k]);
+		}
+
+		const feeds = {
+			input_ids: new ort.Tensor("int64", inputIdsArray, [bSize, seqLen]),
+			attention_mask: new ort.Tensor("int64", attentionMaskArray, [bSize, seqLen]),
+		};
+
+		if (needsTokenTypeIds) {
+			const rawTypeIds = enc.token_type_ids.data;
+			const tokenTypeIdsArray = new BigInt64Array(elemCount);
+			for (let k = 0; k < elemCount; k++) {
+				tokenTypeIdsArray[k] = BigInt(rawTypeIds[k]);
+			}
+			feeds.token_type_ids = new ort.Tensor("int64", tokenTypeIdsArray, [bSize, seqLen]);
+		}
+
+		const ortResults = await session.run(feeds);
+		const outputTensor = ortResults[session.outputNames[0]];
+		const dims = outputTensor.dims;
+		const rawData = outputTensor.data;
+
+		if (dims.length === 2) {
+			const hiddenDim = dims[1];
+			const pooled = new Float32Array(hiddenDim);
+			for (let b = 0; b < bSize; b++) {
+				const offset = b * hiddenDim;
+				for (let d = 0; d < hiddenDim; d++) {
+					pooled[d] = rawData[offset + d];
+				}
+				const item = prepared[i + b].item;
+				emit({ type: "vector", path: item.path, vector: normalizeVector(pooled, hiddenDim) }, reqId);
+			}
+		} else {
+			const hiddenDim = dims[2];
+			const pooled = new Float32Array(hiddenDim);
+			for (let b = 0; b < bSize; b++) {
+				pooled.fill(0);
+				let maskSum = 0;
+				const bOffset = b * seqLen;
+				for (let s = 0; s < seqLen; s++) {
+					if (rawMask[bOffset + s] === 0) continue;
+					maskSum += 1;
+					const tokenOffset = (bOffset + s) * hiddenDim;
+					for (let d = 0; d < hiddenDim; d++) {
+						pooled[d] += rawData[tokenOffset + d];
+					}
+				}
+				if (maskSum > 0) {
+					const inv = 1 / maskSum;
+					for (let d = 0; d < hiddenDim; d++) {
+						pooled[d] *= inv;
+					}
+				}
+				const item = prepared[i + b].item;
+				emit({ type: "vector", path: item.path, vector: normalizeVector(pooled, hiddenDim) }, reqId);
+			}
+		}
+
+		processedCount += bSize;
+		const lastItem = prepared[end - 1].item;
+		const elapsedSec = (Date.now() - startTime) / 1000;
+		const rate = processedCount > 0 ? elapsedSec / processedCount : 0.2;
+		const remainSec = Math.max(0, Math.round((total - processedCount) * rate));
+
+		emit(
+			{
+				type: "progress",
+				current: processedCount,
+				total,
+				remainSec,
+				title: lastItem.title,
+				path: lastItem.path,
+			},
+			reqId
+		);
+	}
+
+	emit({ type: "done", count: total }, reqId);
+}
+
+function parseIdleMs(args) {
+	const idx = args.indexOf("--idle-ms");
+	if (idx !== -1 && args[idx + 1]) {
+		const val = Number(args[idx + 1]);
+		if (Number.isFinite(val) && val > 0) {
+			return Math.floor(val);
+		}
+	}
+	return DEFAULT_IDLE_MS;
+}
+
+function runDaemon(idleMs) {
+	let idleTimer = null;
+	let activeCount = 0;
+	let shuttingDown = false;
+	let queue = Promise.resolve();
+
+	const clearIdleTimer = () => {
+		if (idleTimer !== null) {
+			clearTimeout(idleTimer);
+			idleTimer = null;
+		}
+	};
+
+	const resetIdleTimer = () => {
+		clearIdleTimer();
+		if (shuttingDown || activeCount > 0) return;
+		idleTimer = setTimeout(() => {
+			shuttingDown = true;
+			rl.close();
+			process.exit(0);
+		}, idleMs);
+	};
+
+	const rl = readline.createInterface({
+		input: process.stdin,
+		crlfDelay: Infinity,
+	});
+
+	const handleLine = (line) => {
+		const trimmed = line.trim();
+		if (!trimmed) return;
+
+		let req;
+		try {
+			req = JSON.parse(trimmed);
+		} catch (err) {
+			emitError(new Error(`Invalid JSON request: ${err.message}`), undefined, false);
+			resetIdleTimer();
+			return;
+		}
+
+		const reqId = req.id;
+		const reqType = req.type || "embed";
+
+		if (reqType === "ping") {
+			emit({ type: "pong", pid: process.pid, modelDir: cachedModelDir || null }, reqId);
+			resetIdleTimer();
+			return;
+		}
+
+		if (reqType === "shutdown") {
+			shuttingDown = true;
+			clearIdleTimer();
+			emit({ type: "bye", pid: process.pid }, reqId);
+			rl.close();
+			process.exit(0);
+			return;
+		}
+
+		if (reqType === "embed") {
+			activeCount += 1;
+			clearIdleTimer();
+			queue = queue
+				.then(() => runEmbedRequest(req, reqId))
+				.catch((err) => {
+					emitError(err, reqId, false);
+				})
+				.finally(() => {
+					activeCount -= 1;
+					resetIdleTimer();
+				});
+			return;
+		}
+
+		emitError(new Error(`Unknown request type: ${reqType}`), reqId, false);
+		resetIdleTimer();
+	};
+
+	rl.on("line", handleLine);
+	rl.on("close", () => {
+		if (activeCount === 0) {
+			clearIdleTimer();
+			process.exit(0);
+		}
+	});
+
+	resetIdleTimer();
+}
+
+async function runOneShot(args) {
+	let inputData = null;
+	const inputArgIndex = args.indexOf("--input");
+
+	if (inputArgIndex !== -1 && args[inputArgIndex + 1]) {
+		const inputFilePath = args[inputArgIndex + 1];
+		if (!fs.existsSync(inputFilePath)) {
+			emitError(new Error(`Input file not found: ${inputFilePath}`), undefined, true);
+			process.exit(1);
+		}
+		inputData = JSON.parse(fs.readFileSync(inputFilePath, "utf8"));
+	} else {
+		const chunks = [];
+		for await (const chunk of process.stdin) {
+			chunks.push(chunk);
+		}
+		const fullStr = Buffer.concat(chunks).toString("utf8");
+		inputData = JSON.parse(fullStr);
+	}
+
+	await runEmbedRequest(inputData, undefined);
 }
 
 async function main() {
-    let inputData = null;
-    const args = process.argv.slice(2);
-    const inputArgIndex = args.indexOf('--input');
-
-    if (inputArgIndex !== -1 && args[inputArgIndex + 1]) {
-        const inputFilePath = args[inputArgIndex + 1];
-        if (!fs.existsSync(inputFilePath)) {
-            console.error(JSON.stringify({ type: 'error', message: `Input file not found: ${inputFilePath}` }));
-            process.exit(1);
-        }
-        inputData = JSON.parse(fs.readFileSync(inputFilePath, 'utf8'));
-    } else {
-        // Read from stdin
-        const chunks = [];
-        for await (const chunk of process.stdin) {
-            chunks.push(chunk);
-        }
-        const fullStr = Buffer.concat(chunks).toString('utf8');
-        inputData = JSON.parse(fullStr);
-    }
-
-    const { modelDir, notes, pluginDir: customPluginDir } = inputData;
-    const pluginDir = customPluginDir || __dirname;
-
-    if (!modelDir || !fs.existsSync(modelDir)) {
-        console.error(JSON.stringify({ type: 'error', message: `Model directory not found: ${modelDir}` }));
-        process.exit(1);
-    }
-
-    if (!Array.isArray(notes) || notes.length === 0) {
-        console.log(JSON.stringify({ type: 'done', count: 0 }));
-        process.exit(0);
-    }
-
-    // 1. Initialize ONNX runtime node bundle
-    const wasmDir = path.join(pluginDir, 'node_modules', 'onnxruntime-web', 'dist');
-    const ortNodePath = path.join(wasmDir, 'ort.node.min.js');
-    if (!fs.existsSync(ortNodePath)) {
-        console.error(JSON.stringify({ type: 'error', message: `ort.node.min.js not found in ${wasmDir}` }));
-        process.exit(1);
-    }
-
-    const ort = require(ortNodePath);
-    ort.env.wasm.wasmPaths = pathToFileURL(wasmDir).href + '/';
-    ort.env.wasm.numThreads = 1;
-    ort.env.wasm.proxy = false;
-    globalThis[Symbol.for('onnxruntime')] = ort;
-
-    // 2. Initialize HuggingFace Transformers Tokenizer
-    const transformersPath = path.join(pluginDir, 'node_modules', '@huggingface', 'transformers', 'dist', 'transformers.js');
-    const { AutoTokenizer, env } = await import(pathToFileURL(transformersPath).href);
-
-    env.allowLocalModels = true;
-    env.allowRemoteModels = false;
-    env.fetch = async (urlOrPath) => {
-        let filePath = String(urlOrPath).replace(/^file:\/\/\/?/, '');
-        filePath = decodeURIComponent(filePath);
-        if (fs.existsSync(filePath)) {
-            const buf = fs.readFileSync(filePath);
-            return new Response(buf, { status: 200 });
-        }
-        return new Response(null, { status: 404, statusText: 'Not Found' });
-    };
-
-    console.log(JSON.stringify({ type: 'status', message: '正在加载分词器...' }));
-    const tokenizer = await AutoTokenizer.from_pretrained(modelDir, { local_files_only: true });
-
-    // 3. Locate ONNX weights file
-    const candidates = [
-        path.join(modelDir, 'onnx', 'model_quantized.onnx'),
-        path.join(modelDir, 'model_quantized.onnx'),
-        path.join(modelDir, 'onnx', 'model_int8.onnx'),
-        path.join(modelDir, 'model_int8.onnx'),
-        path.join(modelDir, 'onnx', 'model.onnx'),
-        path.join(modelDir, 'model.onnx'),
-    ];
-
-    let selectedOnnx = '';
-    for (const cand of candidates) {
-        if (fs.existsSync(cand)) {
-            selectedOnnx = cand;
-            break;
-        }
-    }
-
-    if (!selectedOnnx) {
-        console.error(JSON.stringify({
-            type: 'error',
-            message: `在目录 ${modelDir} 中未找到可用的 ONNX 模型文件 (model_quantized.onnx 或 model.onnx)`
-        }));
-        process.exit(1);
-    }
-
-    console.log(JSON.stringify({
-        type: 'status',
-        message: `正在加载 ONNX 权重 (${path.basename(selectedOnnx)})...`
-    }));
-
-    const modelBuffer = fs.readFileSync(selectedOnnx);
-    const session = await ort.InferenceSession.create(modelBuffer);
-
-    const total = notes.length;
-    console.log(JSON.stringify({ type: 'start', total }));
-
-    const startTime = Date.now();
-    const BATCH_SIZE = 8;
-    const MAX_SEQ_LEN = 96;
-
-    for (let i = 0; i < total; i += BATCH_SIZE) {
-        const batch = notes.slice(i, i + BATCH_SIZE);
-        const bSize = batch.length;
-        const texts = batch.map((item) => `${item.title || ''}\n${item.text || ''}`);
-
-        const enc = tokenizer(texts, {
-            padding: true,
-            truncation: true,
-            max_length: MAX_SEQ_LEN,
-        });
-
-        const seqLen = enc.input_ids.dims[1];
-        const inputIdsArray = BigInt64Array.from(
-            Array.from(enc.input_ids.data).map((x) => BigInt(x))
-        );
-        const attentionMaskArray = BigInt64Array.from(
-            Array.from(enc.attention_mask.data).map((x) => BigInt(x))
-        );
-
-        const feeds = {
-            input_ids: new ort.Tensor('int64', inputIdsArray, [bSize, seqLen]),
-            attention_mask: new ort.Tensor('int64', attentionMaskArray, [bSize, seqLen]),
-        };
-
-        const ortResults = await session.run(feeds);
-        const outputTensor = ortResults[session.outputNames[0]];
-        const hiddenDim = outputTensor.dims[2];
-        const rawData = outputTensor.data;
-
-        for (let b = 0; b < bSize; b++) {
-            const item = batch[b];
-            const pooled = new Float64Array(hiddenDim);
-            let maskSum = 0;
-            const bOffset = b * seqLen;
-
-            for (let s = 0; s < seqLen; s++) {
-                const maskVal = Number(attentionMaskArray[bOffset + s]);
-                if (maskVal === 0) continue;
-                maskSum += 1;
-                const tokenOffset = (bOffset + s) * hiddenDim;
-                for (let d = 0; d < hiddenDim; d++) {
-                    pooled[d] += rawData[tokenOffset + d];
-                }
-            }
-
-            if (maskSum > 0) {
-                for (let d = 0; d < hiddenDim; d++) pooled[d] /= maskSum;
-            }
-
-            let norm = 0;
-            for (let d = 0; d < hiddenDim; d++) norm += pooled[d] * pooled[d];
-            norm = Math.sqrt(norm) || 1;
-            const vector = Array.from(pooled).map((v) => Number((v / norm).toFixed(6)));
-
-            console.log(JSON.stringify({
-                type: 'vector',
-                path: item.path,
-                vector,
-            }));
-        }
-
-        const processedCount = Math.min(i + BATCH_SIZE, total);
-        const elapsedSec = (Date.now() - startTime) / 1000;
-        const rate = processedCount > 0 ? (elapsedSec / processedCount) : 0.2;
-        const remainSec = Math.max(0, Math.round((total - processedCount) * rate));
-
-        console.log(JSON.stringify({
-            type: 'progress',
-            current: processedCount,
-            total,
-            remainSec,
-            title: batch[batch.length - 1].title,
-            path: batch[batch.length - 1].path,
-        }));
-    }
-
-    console.log(JSON.stringify({ type: 'done', count: total }));
+	const args = process.argv.slice(2);
+	if (args.includes("--daemon")) {
+		const idleMs = parseIdleMs(args);
+		runDaemon(idleMs);
+		return;
+	}
+	await runOneShot(args);
 }
 
 main().catch((err) => {
-    console.error(JSON.stringify({
-        type: 'error',
-        message: err.message || String(err),
-        stack: err.stack
-    }));
-    process.exit(1);
+	emitError(err, undefined, true);
+	process.exit(1);
 });
