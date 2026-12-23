@@ -241,7 +241,7 @@ function buildSwatchGradient(bg: string, mid: string, acc: string): string {
 	return `linear-gradient(135deg, ${bg} 0%, ${bg} 38%, ${mid} 38%, ${mid} 72%, ${acc} 72%, ${acc} 100%)`;
 }
 
-export function buildMapDomFragment(doc: Document, data: RendererBootstrapData): DocumentFragment {
+export function buildMapDomElements(doc: Document, data: RendererBootstrapData): HTMLElement[] {
 	const isZh = data.isZh;
 	const styleKey = data.themesData[data.initialStyle]
 		? data.initialStyle
@@ -261,12 +261,12 @@ export function buildMapDomFragment(doc: Document, data: RendererBootstrapData):
 	const wikilinksSectionTitle = isZh ? "🔗 双向链接" : "🔗 Wikilinks Network";
 	const summitDomainLabel = isZh ? "所属山峰:" : "Summit Domain:";
 
-	const frag = doc.createDocumentFragment();
+	const rootEls: HTMLElement[] = [];
 
 	const brandContainer = createEl(doc, "div", { id: "brand-container" });
 	brandContainer.appendChild(createEl(doc, "div", { id: "brand" }, brandTitle));
 	brandContainer.appendChild(createEl(doc, "div", { id: "brand-sub" }, brandSubtitle));
-	frag.appendChild(brandContainer);
+	rootEls.push(brandContainer);
 
 	const searchCapsuleContainer = createEl(doc, "div", { id: "search-capsule-container" });
 	const searchCapsule = createEl(doc, "div", { id: "search-capsule" });
@@ -355,7 +355,7 @@ export function buildMapDomFragment(doc: Document, data: RendererBootstrapData):
 	searchResultsPanel.appendChild(createEl(doc, "div", { id: "search-status-bar", class: "is-hidden" }));
 	searchResultsPanel.appendChild(createEl(doc, "div", { id: "search-results-list" }));
 	searchCapsuleContainer.append(searchCapsule, searchResultsPanel);
-	frag.appendChild(searchCapsuleContainer);
+	rootEls.push(searchCapsuleContainer);
 
 	const styleSwitcherCapsule = createEl(doc, "div", { id: "style-switcher-capsule" });
 	styleSwitcherCapsule.appendChild(
@@ -551,7 +551,7 @@ export function buildMapDomFragment(doc: Document, data: RendererBootstrapData):
 
 	styleDropdown.append(styleDropdownTrigger, styleDropdownMenu);
 	styleSwitcherCapsule.append(styleDropdown, styleSelect);
-	frag.appendChild(styleSwitcherCapsule);
+	rootEls.push(styleSwitcherCapsule);
 
 	const radarHud = createEl(doc, "div", { id: "radar-hud" });
 	const hudHeader = createEl(doc, "div", { class: "hud-header" });
@@ -602,7 +602,7 @@ export function buildMapDomFragment(doc: Document, data: RendererBootstrapData):
 
 	hudBody.append(hudRow, neighborsSection, wikilinksSection);
 	radarHud.append(hudHeader, hudBody);
-	frag.appendChild(radarHud);
+	rootEls.push(radarHud);
 
 	if (data.showTimeSlider) {
 		const timeCapsule = createEl(doc, "div", { id: "time-slider-capsule", class: "minimized" });
@@ -671,10 +671,10 @@ export function buildMapDomFragment(doc: Document, data: RendererBootstrapData):
 		);
 		timeBody.append(timePlayBtn, timeCenterBlock, timeResetBtn);
 		timeCapsule.append(timeToggleBtn, timeBody);
-		frag.appendChild(timeCapsule);
+		rootEls.push(timeCapsule);
 	}
 
-	frag.appendChild(
+	rootEls.push(
 		createEl(doc, "div", {
 			id: "folder-filter-bar",
 			role: "toolbar",
@@ -696,9 +696,9 @@ export function buildMapDomFragment(doc: Document, data: RendererBootstrapData):
 	mainStage.appendChild(hoverArcsSvg);
 	mainStage.appendChild(createEl(doc, "div", { id: "km-node-hover-ring" }));
 	mainStage.appendChild(createEl(doc, "div", { id: "km-node-hover-tooltip" }));
-	frag.appendChild(mainStage);
+	rootEls.push(mainStage);
 
-	return frag;
+	return rootEls;
 }
 
 export function mountKnowledgeMapInShadow(
@@ -731,8 +731,8 @@ export function mountKnowledgeMapInShadow(
 	const customStyleEl = createDomEl(ownerDoc, "style");
 	customStyleEl.id = "theme-custom-style";
 	customStyleEl.textContent = normalizeThemeCustomCss(theme.html_custom_css);
-	const domFragment = buildMapDomFragment(ownerDoc, data);
-	shadow.replaceChildren(baseStyleEl, customStyleEl, domFragment);
+	const domElements = buildMapDomElements(ownerDoc, data);
+	shadow.replaceChildren(baseStyleEl, customStyleEl, ...domElements);
 
 	return mountKnowledgeMap(shadow, data, callbacks);
 }

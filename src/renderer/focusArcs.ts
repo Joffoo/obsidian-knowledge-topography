@@ -285,8 +285,5 @@ export function renderFocusArcsSvg(
 		}
 	}
 
-	const frag = doc.createDocumentFragment();
-	for (const el of nonBiEls) frag.appendChild(el);
-	for (const el of biEls) frag.appendChild(el);
-	svgEl.replaceChildren(frag);
+	svgEl.replaceChildren(...nonBiEls, ...biEls);
 }

@@ -173,18 +173,23 @@ test("src has no bare require calls", () => {
 	assert.deepEqual(violations, [], `Unexpected bare require call:\n${violations.join("\n")}`);
 });
 
-test("src has no document/DOM .createElement calls", () => {
+test("src has no document/DOM .createElement or .createDocumentFragment calls", () => {
 	const violations = collectAstViolations(collectTsFiles(srcDir), (node, _parent, relPath, sourceFile) => {
 		if (
 			ts.isCallExpression(node) &&
 			ts.isPropertyAccessExpression(node.expression) &&
-			node.expression.name.text === "createElement"
+			(node.expression.name.text === "createElement" ||
+				node.expression.name.text === "createDocumentFragment")
 		) {
 			return formatLocation(relPath, sourceFile, node);
 		}
 		return null;
 	});
-	assert.deepEqual(violations, [], `Unexpected .createElement call:\n${violations.join("\n")}`);
+	assert.deepEqual(
+		violations,
+		[],
+		`Unexpected .createElement/.createDocumentFragment call:\n${violations.join("\n")}`
+	);
 });
 
 test("src has no instanceof ShadowRoot checks", () => {

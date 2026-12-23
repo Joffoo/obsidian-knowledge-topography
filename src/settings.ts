@@ -16,9 +16,19 @@ import { CachePrecision, EmbeddingMode, LocaleMode } from "./types";
 
 type I18nStrings = ReturnType<typeof t>;
 
+type DestructiveButton = {
+	setDestructive?: () => ButtonComponent;
+};
+
+type DeclarativeSettingTab = {
+	update?: () => void;
+	settingItems?: unknown[];
+};
+
 function markDestructiveButton(btn: ButtonComponent): void {
-	if (typeof btn.setDestructive === "function") {
-		btn.setDestructive();
+	const maybeDestructive = btn as unknown as DestructiveButton;
+	if (typeof maybeDestructive.setDestructive === "function") {
+		maybeDestructive.setDestructive();
 	} else {
 		btn.buttonEl.addClass("mod-warning");
 	}
@@ -37,8 +47,13 @@ export class KnowledgeMapSettingTab extends PluginSettingTab {
 	}
 
 	private refreshSettingsView(): void {
-		if (typeof this.update === "function" && Array.isArray(this.settingItems) && this.settingItems.length > 0) {
-			this.update();
+		const declarativeTab = this as unknown as DeclarativeSettingTab;
+		if (
+			typeof declarativeTab.update === "function" &&
+			Array.isArray(declarativeTab.settingItems) &&
+			declarativeTab.settingItems.length > 0
+		) {
+			declarativeTab.update();
 			return;
 		}
 		this.renderLegacySettings();

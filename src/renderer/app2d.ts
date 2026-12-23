@@ -836,7 +836,7 @@ export function mountKnowledgeMap(
 			: "rgba(28, 35, 33, 0.34)";
 		const dotColor = curTheme.accent_color || leaderColor;
 		const svgNs = "http://www.w3.org/2000/svg";
-		const leaderFrag = ownerDoc.createDocumentFragment();
+		const leaderEls: SVGElement[] = [];
 
 		for (let i = 0; i < items.length; i++) {
 			const it = items[i];
@@ -856,7 +856,7 @@ export function mountKnowledgeMap(
 				lineEl.setAttribute("stroke", leaderColor);
 				lineEl.setAttribute("stroke-width", "1");
 				lineEl.setAttribute("stroke-dasharray", "2.5 3");
-				leaderFrag.appendChild(lineEl);
+				leaderEls.push(lineEl);
 
 				const circleEl = ownerDoc.createElementNS(svgNs, "circle");
 				circleEl.setAttribute("cx", it.ax.toFixed(1));
@@ -864,10 +864,10 @@ export function mountKnowledgeMap(
 				circleEl.setAttribute("r", "2.6");
 				circleEl.setAttribute("fill", dotColor);
 				circleEl.setAttribute("opacity", "0.82");
-				leaderFrag.appendChild(circleEl);
+				leaderEls.push(circleEl);
 			}
 		}
-		leaders.replaceChildren(leaderFrag);
+		leaders.replaceChildren(...leaderEls);
 	}
 
 	function updatePeakPositionsNow(): void {
