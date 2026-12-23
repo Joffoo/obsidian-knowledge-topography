@@ -92,6 +92,26 @@
     z-index: 14;
     overflow: visible;
 }
+@keyframes kmArcFlowOut {
+    from { stroke-dashoffset: 24; }
+    to { stroke-dashoffset: 0; }
+}
+@keyframes kmArcFlowIn {
+    from { stroke-dashoffset: 16; }
+    to { stroke-dashoffset: 0; }
+}
+.km-arc-flow-out {
+    animation: kmArcFlowOut 1.35s linear infinite;
+}
+.km-arc-flow-in {
+    animation: kmArcFlowIn 1.5s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+    .km-arc-flow-out,
+    .km-arc-flow-in {
+        animation: none;
+    }
+}
 #km-node-hover-ring {
     position: absolute;
     top: 0;

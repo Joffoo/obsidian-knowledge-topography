@@ -1,3 +1,4 @@
+import { buildFocusArcSvgMarkup, FocusArcInput, ScreenArcPoint } from "./focusArcs";
 import { parseCssColor, sampleGridBilinear, smoothstep } from "./hillshade";
 import {
 	Km3dApi,
@@ -127,6 +128,7 @@ export function createMap3dController(options: Map3dOptions): Km3dApi {
 	let suppressDblClickUntil = 0;
 	let noteProjCache: ProjectedNoteItem[] | null = null;
 	let hoveredHit: ProjectedNoteItem | null = null;
+	let externalHoverPath: string | null = null;
 
 	const camState: WebGL3DCamera = {
 		azimuth: DEFAULT_AZ,
@@ -313,7 +315,11 @@ export function createMap3dController(options: Map3dOptions): Km3dApi {
 			pushPt(pk.x, pk.y, pz + STEM_HEIGHT, 4.2, accentCol, noEdge, 0);
 		}
 
-		const focusTarget = host.getHoveredNotePath() || host.getSelectedNotePath();
+		const focusTarget =
+			(hoveredHit ? hoveredHit.normPath : null) ||
+			externalHoverPath ||
+			host.getHoveredNotePath() ||
+			host.getSelectedNotePath();
 		if (host.isWikilinksVisible()) {
 			const wCol = colorToFloat4(getWikilinksLineColor(theme, !!focusTarget));
 			const seen = new Set<string>();
@@ -331,43 +337,6 @@ export function createMap3dController(options: Map3dOptions): Km3dApi {
 				const arc = computeArcPoints(p1, p2, 8);
 				for (let s = 1; s < arc.length; s++) {
 					pushSeg(arc[s - 1], arc[s], wCol);
-				}
-			}
-		}
-
-		if (focusTarget) {
-			const normTarget = normalizePath(focusTarget);
-			const origin = pathCoordMap.get(normTarget);
-			if (origin) {
-				const outSet = adjacencyOut.get(normTarget) || new Set<string>();
-				const inSet = adjacencyIn.get(normTarget) || new Set<string>();
-				const allSet = new Set<string>();
-				outSet.forEach((p) => allSet.add(p));
-				inSet.forEach((p) => allSet.add(p));
-				const pairs: Array<{ p2: RendererPoint; kind: "bi" | "out" | "in" }> = [];
-				allSet.forEach((other) => {
-					if (visiblePathSet && !visiblePathSet.has(other)) return;
-					const p2 = pathCoordMap.get(other);
-					if (!p2) return;
-					const isOut = outSet.has(other);
-					const isIn = inSet.has(other);
-					pairs.push({ p2, kind: isOut && isIn ? "bi" : isOut ? "out" : "in" });
-				});
-				const densityRatio = pairs.length <= 20 ? 0 : Math.min(1, (pairs.length - 20) / 140);
-				const colors = getFocusLinkColors(theme, densityRatio);
-				const cOut = colorToFloat4(colors.out);
-				const cIn = colorToFloat4(colors.in);
-				const cBi = colorToFloat4(colors.bi);
-				for (let i = 0; i < pairs.length; i++) {
-					const pair = pairs[i];
-					const arc =
-						pair.kind === "in"
-							? computeArcPoints(pair.p2, origin, 10)
-							: computeArcPoints(origin, pair.p2, 10);
-					const c = pair.kind === "bi" ? cBi : pair.kind === "out" ? cOut : cIn;
-					for (let s = 1; s < arc.length; s++) {
-						pushSeg(arc[s - 1], arc[s], c);
-					}
 				}
 			}
 		}
@@ -454,6 +423,7 @@ export function createMap3dController(options: Map3dOptions): Km3dApi {
 		if (!renderer) return;
 		renderer.setCamera(camState);
 		renderer.render();
+		sync3DFocusArcs();
 		if (hoveredHit) {
 			const proj = renderer.projectDataPoint(
 				hoveredHit.pt.x,
@@ -488,6 +458,7 @@ export function createMap3dController(options: Map3dOptions): Km3dApi {
 		rebuildSceneGeometry();
 		renderer.setCamera(camState);
 		renderer.render();
+		sync3DFocusArcs();
 		scheduleSettledPeakSync();
 	}
 
@@ -545,12 +516,12 @@ export function createMap3dController(options: Map3dOptions): Km3dApi {
 		hoveredHit = null;
 		if (plot3dEl) plot3dEl.classList.remove("is-hovering-note");
 		host.hideNodeHoverCard();
-		const arcs = getById<SVGElement>(root, "km-hover-arcs");
-		if (arcs) arcs.innerHTML = "";
+		sync3DFocusArcs();
 	}
 
-	function render3DHoverArcs(
-		hit: { pt: RendererPoint; normPath: string },
+	function render3DFocusArcsForTarget(
+		pt: RendererPoint,
+		normPath: string,
 		theme: RendererTheme
 	): void {
 		const arcsEl = getById<SVGElement>(root, "km-hover-arcs");
@@ -559,8 +530,12 @@ export function createMap3dController(options: Map3dOptions): Km3dApi {
 			host.getVisibleFoldersSet(),
 			host.getActiveTimePathSet()
 		);
-		const outSet = adjacencyOut.get(hit.normPath) || new Set<string>();
-		const inSet = adjacencyIn.get(hit.normPath) || new Set<string>();
+		if (visiblePathSet && !visiblePathSet.has(normPath)) {
+			arcsEl.innerHTML = "";
+			return;
+		}
+		const outSet = adjacencyOut.get(normPath) || new Set<string>();
+		const inSet = adjacencyIn.get(normPath) || new Set<string>();
 		const allSet = new Set<string>();
 		outSet.forEach((p) => allSet.add(p));
 		inSet.forEach((p) => allSet.add(p));
@@ -579,37 +554,85 @@ export function createMap3dController(options: Map3dOptions): Km3dApi {
 		}
 		const densityRatio = pairs.length <= 20 ? 0 : Math.min(1, (pairs.length - 20) / 140);
 		const colors = getFocusLinkColors(theme, densityRatio);
-		const parts: string[] = [];
+		const arcInputs: FocusArcInput[] = [];
 		for (let i = 0; i < pairs.length; i++) {
 			const pair = pairs[i];
 			const arc =
 				pair.kind === "in"
-					? computeArcPoints(pair.p2, hit.pt, 10)
-					: computeArcPoints(hit.pt, pair.p2, 10);
-			let d = "";
-			let penDown = false;
+					? computeArcPoints(pair.p2, pt, 12)
+					: computeArcPoints(pt, pair.p2, 12);
+			let bestSeg: ScreenArcPoint[] = [];
+			let bestStartIdx = 0;
+			let bestEndIdx = -1;
+			let curSeg: ScreenArcPoint[] = [];
+			let curStartIdx = 0;
 			for (let k = 0; k < arc.length; k++) {
 				const sp = renderer.projectDataPoint(arc[k][0], arc[k][1], arc[k][2]);
 				if (!sp) {
-					penDown = false;
+					if (curSeg.length > bestSeg.length) {
+						bestSeg = curSeg;
+						bestStartIdx = curStartIdx;
+						bestEndIdx = k - 1;
+					}
+					curSeg = [];
+					curStartIdx = k + 1;
 					continue;
 				}
-				if (!penDown) {
-					d += `M${sp.sx.toFixed(1)},${sp.sy.toFixed(1)}`;
-					penDown = true;
-				} else {
-					d += `L${sp.sx.toFixed(1)},${sp.sy.toFixed(1)}`;
-				}
+				curSeg.push({ sx: sp.sx, sy: sp.sy });
 			}
-			if (d) {
-				const stroke = pair.kind === "bi" ? colors.bi : pair.kind === "out" ? colors.out : colors.in;
-				const sw = pair.kind === "bi" ? "2.0" : "1.7";
-				parts.push(
-					`<path d="${d}" fill="none" stroke="${stroke}" stroke-width="${sw}" stroke-linecap="round" />`
-				);
+			if (curSeg.length > bestSeg.length) {
+				bestSeg = curSeg;
+				bestStartIdx = curStartIdx;
+				bestEndIdx = arc.length - 1;
+			}
+			if (bestSeg.length >= 2) {
+				arcInputs.push({
+					kind: pair.kind,
+					points: bestSeg,
+					startPad: pair.kind === "in" ? 7.5 : 11.5,
+					endPad: pair.kind === "in" ? 11.5 : 7.5,
+					clipStart: bestStartIdx > 0,
+					clipEnd: bestEndIdx < arc.length - 1,
+				});
 			}
 		}
-		arcsEl.innerHTML = parts.join("");
+		arcsEl.innerHTML = buildFocusArcSvgMarkup(arcInputs, colors, densityRatio);
+	}
+
+	function sync3DFocusArcs(): void {
+		const arcsEl = getById<SVGElement>(root, "km-hover-arcs");
+		if (!arcsEl) return;
+		if (!isActive || !renderer) {
+			arcsEl.innerHTML = "";
+			return;
+		}
+		let targetPt: RendererPoint | undefined;
+		let targetNorm: string | null = null;
+		if (hoveredHit) {
+			targetPt = hoveredHit.pt;
+			targetNorm = hoveredHit.normPath;
+		} else if (externalHoverPath) {
+			const pt = pathCoordMap.get(externalHoverPath);
+			if (pt) {
+				targetPt = pt;
+				targetNorm = externalHoverPath;
+			}
+		} else {
+			const sel = host.getSelectedNotePath();
+			if (sel) {
+				const norm = normalizePath(sel);
+				const pt = pathCoordMap.get(norm);
+				if (pt) {
+					targetPt = pt;
+					targetNorm = norm;
+				}
+			}
+		}
+		if (!targetPt || !targetNorm) {
+			arcsEl.innerHTML = "";
+			return;
+		}
+		render3DFocusArcsForTarget(targetPt, targetNorm, host.getCurrentTheme());
 	}
 
 	function show3DHover(hit: ProjectedNoteItem): void {
@@ -618,7 +641,7 @@ export function createMap3dController(options: Map3dOptions): Km3dApi {
 		plot3dEl.classList.add("is-hovering-note");
 		const theme = host.getCurrentTheme();
 		host.showNodeHoverCard(hit.pt, hit.sx, hit.sy, theme);
-		render3DHoverArcs(hit, theme);
+		sync3DFocusArcs();
 	}
 
 	function projectDataPoint(x: number, y: number): ProjectedPoint | null {
@@ -640,16 +663,13 @@ export function createMap3dController(options: Map3dOptions): Km3dApi {
 
 	function renderHoverArcsForNote(notePath: string): void {
 		if (!isActive || !renderer || !notePath) return;
-		const normPath = normalizePath(notePath);
-		const pt = pathCoordMap.get(normPath);
-		if (!pt) return;
-		render3DHoverArcs({ pt, normPath }, host.getCurrentTheme());
+		externalHoverPath = normalizePath(notePath);
+		sync3DFocusArcs();
 	}
 
 	function clearHoverArcs(): void {
-		if (hoveredHit) return;
-		const arcs = getById<SVGElement>(root, "km-hover-arcs");
-		if (arcs) arcs.innerHTML = "";
+		externalHoverPath = null;
+		sync3DFocusArcs();
 	}
 
 	function project3DPeakAnchors(visFlags: boolean[]): ProjectedPeakAnchor[] | null {
@@ -875,6 +895,7 @@ export function createMap3dController(options: Map3dOptions): Km3dApi {
 			clear3DHover();
 			renderer.setCamera(camState);
 			renderer.render();
+			sync3DFocusArcs();
 			scheduleSettledPeakSync();
 		}
 	}
@@ -921,7 +942,12 @@ export function createMap3dController(options: Map3dOptions): Km3dApi {
 
 	function dispose3D(): void {
 		cancelAnim();
-		clear3DHover();
+		externalHoverPath = null;
+		hoveredHit = null;
+		if (plot3dEl) plot3dEl.classList.remove("is-hovering-note");
+		host.hideNodeHoverCard();
+		const arcs = getById<SVGElement>(root, "km-hover-arcs");
+		if (arcs) arcs.innerHTML = "";
 		invalidateNoteProjCache();
 		unbind3DListeners();
 		dragState = null;
@@ -1052,6 +1078,7 @@ export function createMap3dController(options: Map3dOptions): Km3dApi {
 		rebuildSceneGeometry();
 		renderer.setCamera(camState);
 		renderer.render();
+		sync3DFocusArcs();
 
 		bind3DListeners();
 		onRegisterPeakProjector(project3DPeakAnchors);
@@ -1081,6 +1108,7 @@ export function createMap3dController(options: Map3dOptions): Km3dApi {
 
 	function exit25D(): void {
 		if (!isActive || !renderer) return;
+		externalHoverPath = null;
 		clear3DHover();
 		const plot2dEl = getById<HTMLElement>(root, "map-plot");
 		setModeButtons("2d");

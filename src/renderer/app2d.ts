@@ -1,5 +1,6 @@
 import { createMap3dController } from "./app3d";
 import { Canvas2DRenderer, IncrementalKdeGrid } from "./canvas2d";
+import { buildFocusArcSvgMarkup, FocusArcInput, ScreenArcPoint } from "./focusArcs";
 import { SpatialGrid } from "./spatialGrid";
 import {
 	FocusLinkColors,
@@ -340,10 +341,8 @@ export function mountKnowledgeMap(
 			return;
 		}
 		const densityRatio = pairs.length <= 20 ? 0 : Math.min(1, (pairs.length - 20) / 140);
-		const baseWidth = Number((1.75 - densityRatio * 0.6).toFixed(2));
-		const biWidth = Number((2.05 - densityRatio * 0.7).toFixed(2));
 		const colors = getFocusLinkColors(curTheme, densityRatio);
-		const parts: string[] = [];
+		const arcInputs: FocusArcInput[] = [];
 		for (let i = 0; i < pairs.length; i++) {
 			const pair = pairs[i];
 			const ax: Array<number | null> = [];
@@ -353,36 +352,25 @@ export function mountKnowledgeMap(
 			} else {
 				appendQuadraticArc(ax, ay, origin, pair.p2, 12);
 			}
-			let d = "";
-			let penDown = false;
+			const screenPts: ScreenArcPoint[] = [];
 			for (let k = 0; k < ax.length; k++) {
 				const vx = ax[k];
 				const vy = ay[k];
-				if (vx === null || vy === null) {
-					penDown = false;
-					continue;
-				}
+				if (vx === null || vy === null) continue;
 				const proj = canvas2d.projectPoint(vx, vy);
-				if (isNaN(proj.sx) || isNaN(proj.sy)) {
-					penDown = false;
-					continue;
-				}
-				if (!penDown) {
-					d += `M${proj.sx.toFixed(1)},${proj.sy.toFixed(1)}`;
-					penDown = true;
-				} else {
-					d += `L${proj.sx.toFixed(1)},${proj.sy.toFixed(1)}`;
-				}
+				if (isNaN(proj.sx) || isNaN(proj.sy)) continue;
+				screenPts.push({ sx: proj.sx, sy: proj.sy });
 			}
-			if (d) {
-				const stroke = pair.kind === "bi" ? colors.bi : pair.kind === "out" ? colors.out : colors.in;
-				const sw = pair.kind === "bi" ? biWidth : baseWidth;
-				parts.push(
-					`<path d="${d}" fill="none" stroke="${stroke}" stroke-width="${sw}" stroke-linecap="round" />`
-				);
+			if (screenPts.length >= 2) {
+				arcInputs.push({
+					kind: pair.kind,
+					points: screenPts,
+					startPad: pair.kind === "in" ? 7.5 : 11.5,
+					endPad: pair.kind === "in" ? 11.5 : 7.5,
+				});
 			}
 		}
-		arcsEl.innerHTML = parts.join("");
+		arcsEl.innerHTML = buildFocusArcSvgMarkup(arcInputs, colors, densityRatio);
 	}
 
 	function findSearchMatchPercent(normPath: string): number | null {
