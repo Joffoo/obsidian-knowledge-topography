@@ -8,12 +8,49 @@ import {
 	RendererTheme,
 } from "./types";
 
-function escapeHtml(value: string): string {
-	return String(value || "")
-		.replace(/&/g, "&amp;")
-		.replace(/</g, "&lt;")
-		.replace(/>/g, "&gt;")
-		.replace(/"/g, "&quot;");
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function createEl<K extends keyof HTMLElementTagNameMap>(
+	doc: Document,
+	tag: K,
+	attrs?: Record<string, string>,
+	text?: string
+): HTMLElementTagNameMap[K] {
+	const el = doc.createElement(tag);
+	if (attrs) {
+		for (const [k, v] of Object.entries(attrs)) {
+			el.setAttribute(k, v);
+		}
+	}
+	if (text !== undefined) {
+		el.textContent = text;
+	}
+	return el;
+}
+
+function createSvgIcon(
+	doc: Document,
+	width: number,
+	height: number,
+	viewBox: string,
+	attrs: Record<string, string>,
+	children: Array<{ tag: string; attrs: Record<string, string> }>
+): SVGSVGElement {
+	const svg = doc.createElementNS(SVG_NS, "svg");
+	svg.setAttribute("width", String(width));
+	svg.setAttribute("height", String(height));
+	svg.setAttribute("viewBox", viewBox);
+	for (const [k, v] of Object.entries(attrs)) {
+		svg.setAttribute(k, v);
+	}
+	for (const child of children) {
+		const node = doc.createElementNS(SVG_NS, child.tag);
+		for (const [k, v] of Object.entries(child.attrs)) {
+			node.setAttribute(k, v);
+		}
+		svg.appendChild(node);
+	}
+	return svg;
 }
 
 function rgbaStr(hex: string, alpha: number): string {
@@ -203,7 +240,7 @@ function buildSwatchGradient(bg: string, mid: string, acc: string): string {
 	return `linear-gradient(135deg, ${bg} 0%, ${bg} 38%, ${mid} 38%, ${mid} 72%, ${acc} 72%, ${acc} 100%)`;
 }
 
-export function buildMapDomMarkup(data: RendererBootstrapData): string {
+export function buildMapDomFragment(doc: Document, data: RendererBootstrapData): DocumentFragment {
 	const isZh = data.isZh;
 	const styleKey = data.themesData[data.initialStyle]
 		? data.initialStyle
@@ -223,100 +260,444 @@ export function buildMapDomMarkup(data: RendererBootstrapData): string {
 	const wikilinksSectionTitle = isZh ? "🔗 双向链接" : "🔗 Wikilinks Network";
 	const summitDomainLabel = isZh ? "所属山峰:" : "Summit Domain:";
 
-	const entries = Object.entries(data.themesData);
-	const styleOptionsHtml = entries
-		.map(
-			([k, v]) =>
-				`<option value="${k}" ${k === styleKey ? "selected" : ""}>${escapeHtml(v.name)}</option>`
+	const frag = doc.createDocumentFragment();
+
+	const brandContainer = createEl(doc, "div", { id: "brand-container" });
+	brandContainer.appendChild(createEl(doc, "div", { id: "brand" }, brandTitle));
+	brandContainer.appendChild(createEl(doc, "div", { id: "brand-sub" }, brandSubtitle));
+	frag.appendChild(brandContainer);
+
+	const searchCapsuleContainer = createEl(doc, "div", { id: "search-capsule-container" });
+	const searchCapsule = createEl(doc, "div", { id: "search-capsule" });
+	const searchIcon = createEl(doc, "span", { class: "search-icon" });
+	searchIcon.appendChild(
+		createSvgIcon(
+			doc,
+			13,
+			13,
+			"0 0 24 24",
+			{
+				fill: "none",
+				stroke: "currentColor",
+				"stroke-width": "2.2",
+				"stroke-linecap": "round",
+				"stroke-linejoin": "round",
+			},
+			[
+				{ tag: "circle", attrs: { cx: "11", cy: "11", r: "8" } },
+				{ tag: "line", attrs: { x1: "21", y1: "21", x2: "16.65", y2: "16.65" } },
+			]
 		)
-		.join("");
+	);
+	const searchInput = createEl(doc, "input", {
+		type: "text",
+		id: "search-input",
+		placeholder: searchPlaceholder,
+		autocomplete: "off",
+		spellcheck: "false",
+	});
+	const searchClearBtn = createEl(
+		doc,
+		"button",
+		{
+			id: "search-clear-btn",
+			class: "search-btn is-hidden",
+			title: clearBtnTitle,
+		},
+		"✕"
+	);
+	const searchSubmitBtn = createEl(doc, "button", {
+		id: "search-submit-btn",
+		class: "search-btn",
+		title: searchBtnTitle,
+	});
+	searchSubmitBtn.appendChild(
+		createSvgIcon(
+			doc,
+			12,
+			12,
+			"0 0 24 24",
+			{
+				fill: "none",
+				stroke: "currentColor",
+				"stroke-width": "2.5",
+				"stroke-linecap": "round",
+				"stroke-linejoin": "round",
+			},
+			[{ tag: "polyline", attrs: { points: "9 18 15 12 9 6" } }]
+		)
+	);
+	const searchToggleBtn = createEl(doc, "button", {
+		id: "search-toggle-btn",
+		class: "search-btn is-hidden",
+		title: toggleBtnTitle,
+	});
+	searchToggleBtn.appendChild(
+		createSvgIcon(
+			doc,
+			12,
+			12,
+			"0 0 24 24",
+			{
+				id: "search-toggle-icon",
+				fill: "none",
+				stroke: "currentColor",
+				"stroke-width": "2.5",
+				"stroke-linecap": "round",
+				"stroke-linejoin": "round",
+			},
+			[{ tag: "polyline", attrs: { points: "18 15 12 9 6 15" } }]
+		)
+	);
+	searchCapsule.append(searchIcon, searchInput, searchClearBtn, searchSubmitBtn, searchToggleBtn);
+	const searchResultsPanel = createEl(doc, "div", { id: "search-results-panel" });
+	searchResultsPanel.appendChild(createEl(doc, "div", { id: "search-status-bar", class: "is-hidden" }));
+	searchResultsPanel.appendChild(createEl(doc, "div", { id: "search-results-list" }));
+	searchCapsuleContainer.append(searchCapsule, searchResultsPanel);
+	frag.appendChild(searchCapsuleContainer);
 
-	const styleDropdownOptionsHtml = entries
-		.map(([k, v]) => {
-			const swatchBg = buildSwatchGradient(v.swatch_bg, v.swatch_mid, v.swatch_accent);
-			const isSelected = k === styleKey;
-			const subHtml = v.subtitle_name
-				? `<span class="style-option-sub">${escapeHtml(v.subtitle_name)}</span>`
-				: "";
-			return `<button type="button" class="style-dropdown-option${isSelected ? " is-selected" : ""}" role="option" aria-selected="${isSelected ? "true" : "false"}" data-style-key="${k}" tabindex="-1"><span class="style-swatch style-swatch-option" style="background: ${swatchBg};" aria-hidden="true"></span><span class="style-option-text"><span class="style-option-primary">${escapeHtml(v.display_name || v.name)}</span>${subHtml}</span><svg class="style-option-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg></button>`;
-		})
-		.join("");
+	const styleSwitcherCapsule = createEl(doc, "div", { id: "style-switcher-capsule" });
+	styleSwitcherCapsule.appendChild(
+		createEl(
+			doc,
+			"button",
+			{
+				id: "reset-view-btn",
+				class: "capsule-btn",
+				title: "回归全貌视图 (Reset Overview)",
+			},
+			"⟲"
+		)
+	);
+	const wikilinksBtn = createEl(doc, "button", {
+		id: "wikilinks-toggle-btn",
+		class: "capsule-btn",
+		title: wikilinksBtnTitle,
+	});
+	wikilinksBtn.appendChild(
+		createSvgIcon(
+			doc,
+			13,
+			13,
+			"0 0 24 24",
+			{
+				fill: "none",
+				stroke: "currentColor",
+				"stroke-width": "2.2",
+				"stroke-linecap": "round",
+				"stroke-linejoin": "round",
+			},
+			[
+				{
+					tag: "path",
+					attrs: { d: "M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" },
+				},
+				{
+					tag: "path",
+					attrs: { d: "M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" },
+				},
+			]
+		)
+	);
+	styleSwitcherCapsule.appendChild(wikilinksBtn);
+	styleSwitcherCapsule.appendChild(createEl(doc, "div", { class: "capsule-divider" }));
 
-	const activeSwatch = buildSwatchGradient(
-		theme.swatch_bg,
-		theme.swatch_mid,
-		theme.swatch_accent
+	const viewModeToggle = createEl(doc, "div", {
+		id: "view-mode-toggle",
+		class: "view-mode-segmented",
+		role: "group",
+		"aria-label": "View Mode",
+	});
+	viewModeToggle.appendChild(
+		createEl(
+			doc,
+			"button",
+			{
+				type: "button",
+				id: "mode-2d-btn",
+				class: "view-mode-btn is-active",
+				"data-mode": "2d",
+				"aria-pressed": "true",
+				title: mode2dTitle,
+				"aria-label": mode2dTitle,
+			},
+			"2D"
+		)
+	);
+	viewModeToggle.appendChild(
+		createEl(
+			doc,
+			"button",
+			{
+				type: "button",
+				id: "mode-25d-btn",
+				class: "view-mode-btn",
+				"data-mode": "25d",
+				"aria-pressed": "false",
+				title: mode3dTitle,
+				"aria-label": mode3dTitle,
+			},
+			"3D"
+		)
+	);
+	styleSwitcherCapsule.appendChild(viewModeToggle);
+	styleSwitcherCapsule.appendChild(createEl(doc, "div", { class: "capsule-divider" }));
+
+	const styleDropdown = createEl(doc, "div", { id: "style-dropdown", class: "style-dropdown" });
+	const styleDropdownTrigger = createEl(doc, "button", {
+		type: "button",
+		id: "style-dropdown-trigger",
+		class: "style-dropdown-trigger",
+		"aria-haspopup": "listbox",
+		"aria-expanded": "false",
+		"aria-controls": "style-dropdown-menu",
+		title: "切换地貌视觉风格",
+	});
+	const activeSwatch = buildSwatchGradient(theme.swatch_bg, theme.swatch_mid, theme.swatch_accent);
+	const triggerSwatch = createEl(doc, "span", {
+		class: "style-swatch",
+		id: "style-dropdown-swatch",
+		"aria-hidden": "true",
+	});
+	triggerSwatch.style.background = activeSwatch;
+	styleDropdownTrigger.appendChild(triggerSwatch);
+	styleDropdownTrigger.appendChild(
+		createEl(
+			doc,
+			"span",
+			{ id: "style-dropdown-label", class: "style-dropdown-label" },
+			theme.display_name || theme.name
+		)
+	);
+	styleDropdownTrigger.appendChild(
+		createSvgIcon(
+			doc,
+			12,
+			12,
+			"0 0 24 24",
+			{
+				class: "style-dropdown-chevron",
+				fill: "none",
+				stroke: "currentColor",
+				"stroke-width": "2.2",
+				"stroke-linecap": "round",
+				"stroke-linejoin": "round",
+				"aria-hidden": "true",
+			},
+			[{ tag: "polyline", attrs: { points: "6 9 12 15 18 9" } }]
+		)
 	);
 
-	const timeSliderHtml = data.showTimeSlider
-		? `<div id="time-slider-capsule" class="minimized">
-<button id="time-toggle-btn" class="time-capsule-toggle" title="折叠/展开时光轴" aria-expanded="false">
-<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 22h14"></path><path d="M5 2h14"></path><path d="M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22"></path><path d="M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2"></path></svg>
-</button>
-<div id="time-capsule-content" class="time-capsule-body">
-<button id="time-play-btn" class="time-btn time-play-btn" title="播放造山演化 (Play Time-lapse)"><span id="time-play-icon">▶</span></button>
-<div class="time-center-block">
-<div class="time-header-meta"><span id="time-current-date" class="time-date-text">今日地貌</span><span id="time-count-badge" class="time-badge">全部笔记 (100%)</span></div>
-<div class="time-track-wrapper"><span id="time-min-label" class="time-bound-label">--</span><input type="range" id="time-range-input" class="time-slider" min="1" max="100" value="100" step="1"><span id="time-max-label" class="time-bound-label">最新</span></div>
-</div>
-<button id="time-reset-btn" class="time-btn time-reset-btn" title="回归最新地貌 (Present Day)">最新</button>
-</div></div>`
-		: "";
+	const styleDropdownMenu = createEl(doc, "div", {
+		id: "style-dropdown-menu",
+		class: "style-dropdown-menu",
+		role: "listbox",
+		"aria-label": "视觉风格",
+	});
+	const styleSelect = createEl(doc, "select", {
+		id: "style-select",
+		class: "sr-only-select",
+		"aria-hidden": "true",
+		tabindex: "-1",
+	});
 
-	return `<div id="brand-container"><div id="brand">${escapeHtml(brandTitle)}</div><div id="brand-sub">${escapeHtml(brandSubtitle)}</div></div>
-<div id="search-capsule-container">
-<div id="search-capsule">
-<span class="search-icon"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg></span>
-<input type="text" id="search-input" placeholder="${searchPlaceholder}" autocomplete="off" spellcheck="false" />
-<button id="search-clear-btn" class="search-btn" title="${clearBtnTitle}" style="display:none;">✕</button>
-<button id="search-submit-btn" class="search-btn" title="${searchBtnTitle}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg></button>
-<button id="search-toggle-btn" class="search-btn" title="${toggleBtnTitle}" style="display:none;"><svg id="search-toggle-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"></polyline></svg></button>
-</div>
-<div id="search-results-panel"><div id="search-status-bar" style="display:none;"></div><div id="search-results-list"></div></div>
-</div>
-<div id="style-switcher-capsule">
-<button id="reset-view-btn" class="capsule-btn" title="回归全貌视图 (Reset Overview)">⟲</button>
-<button id="wikilinks-toggle-btn" class="capsule-btn" title="${wikilinksBtnTitle}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg></button>
-<div class="capsule-divider"></div>
-<div id="view-mode-toggle" class="view-mode-segmented" role="group" aria-label="View Mode">
-<button type="button" id="mode-2d-btn" class="view-mode-btn is-active" data-mode="2d" aria-pressed="true" title="${mode2dTitle}" aria-label="${mode2dTitle}">2D</button>
-<button type="button" id="mode-25d-btn" class="view-mode-btn" data-mode="25d" aria-pressed="false" title="${mode3dTitle}" aria-label="${mode3dTitle}">3D</button>
-</div>
-<div class="capsule-divider"></div>
-<div id="style-dropdown" class="style-dropdown">
-<button type="button" id="style-dropdown-trigger" class="style-dropdown-trigger" aria-haspopup="listbox" aria-expanded="false" aria-controls="style-dropdown-menu" title="切换地貌视觉风格">
-<span class="style-swatch" id="style-dropdown-swatch" style="background: ${activeSwatch};" aria-hidden="true"></span>
-<span id="style-dropdown-label" class="style-dropdown-label">${escapeHtml(theme.display_name || theme.name)}</span>
-<svg class="style-dropdown-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
-</button>
-<div id="style-dropdown-menu" class="style-dropdown-menu" role="listbox" aria-label="视觉风格">${styleDropdownOptionsHtml}</div>
-</div>
-<select id="style-select" class="sr-only-select" aria-hidden="true" tabindex="-1">${styleOptionsHtml}</select>
-</div>
-<div id="radar-hud">
-<div class="hud-header">
-<span class="hud-drag-grip" aria-hidden="true"><svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor"><circle cx="2.5" cy="2.5" r="1.25"></circle><circle cx="7.5" cy="2.5" r="1.25"></circle><circle cx="2.5" cy="7" r="1.25"></circle><circle cx="7.5" cy="7" r="1.25"></circle><circle cx="2.5" cy="11.5" r="1.25"></circle><circle cx="7.5" cy="11.5" r="1.25"></circle></svg></span>
-<div class="hud-header-title"><span>📍</span><span id="hud-note-title">--</span></div>
-<button class="hud-close-btn" id="hud-close" title="关闭探针卡片">✕</button>
-</div>
-<div class="hud-body">
-<div class="hud-row"><span class="hud-label">${summitDomainLabel}</span><span class="hud-value" id="hud-peak-domain">--</span></div>
-<div class="hud-section"><div class="hud-section-header"><span class="hud-section-title">${semanticNeighborsTitle}</span><span class="hud-section-badge">${semanticNeighborsBadge}</span></div><div class="hud-neighbors-list" id="hud-neighbors"></div></div>
-<div class="hud-section"><div class="hud-section-header"><span class="hud-section-title">${wikilinksSectionTitle}</span><span class="hud-section-badge" id="hud-wikilinks-count">0</span></div><div class="hud-wikilinks-list" id="hud-wikilinks"></div></div>
-</div></div>
-${timeSliderHtml}
-<div id="folder-filter-bar" role="toolbar" aria-label="Folder Filter"></div>
-<div id="main-stage">
-<div id="map-plot" class="km-map-layer"></div>
-<div id="map-plot-3d" class="km-map-layer"></div>
-<div id="paper-texture-overlay"></div>
-<svg id="peak-leaders-layer"></svg>
-<div id="peak-badges-layer"></div>
-<div id="search-rank-layer"></div>
-<svg id="km-hover-arcs"></svg>
-<div id="km-node-hover-ring"></div>
-<div id="km-node-hover-tooltip"></div>
-</div>`;
+	const entries = Object.entries(data.themesData);
+	for (const [k, v] of entries) {
+		const isSelected = k === styleKey;
+		const optionEl = createEl(doc, "option", { value: k }, v.name);
+		if (isSelected) {
+			optionEl.selected = true;
+		}
+		styleSelect.appendChild(optionEl);
+
+		const optBtn = createEl(doc, "button", {
+			type: "button",
+			class: `style-dropdown-option${isSelected ? " is-selected" : ""}`,
+			role: "option",
+			"aria-selected": isSelected ? "true" : "false",
+			"data-style-key": k,
+			tabindex: "-1",
+		});
+		const swatchSpan = createEl(doc, "span", {
+			class: "style-swatch style-swatch-option",
+			"aria-hidden": "true",
+		});
+		swatchSpan.style.background = buildSwatchGradient(v.swatch_bg, v.swatch_mid, v.swatch_accent);
+		const textSpan = createEl(doc, "span", { class: "style-option-text" });
+		textSpan.appendChild(createEl(doc, "span", { class: "style-option-primary" }, v.display_name || v.name));
+		if (v.subtitle_name) {
+			textSpan.appendChild(createEl(doc, "span", { class: "style-option-sub" }, v.subtitle_name));
+		}
+		const checkIcon = createSvgIcon(
+			doc,
+			14,
+			14,
+			"0 0 24 24",
+			{
+				class: "style-option-check",
+				fill: "none",
+				stroke: "currentColor",
+				"stroke-width": "2.6",
+				"stroke-linecap": "round",
+				"stroke-linejoin": "round",
+				"aria-hidden": "true",
+			},
+			[{ tag: "polyline", attrs: { points: "20 6 9 17 4 12" } }]
+		);
+		optBtn.append(swatchSpan, textSpan, checkIcon);
+		styleDropdownMenu.appendChild(optBtn);
+	}
+
+	styleDropdown.append(styleDropdownTrigger, styleDropdownMenu);
+	styleSwitcherCapsule.append(styleDropdown, styleSelect);
+	frag.appendChild(styleSwitcherCapsule);
+
+	const radarHud = createEl(doc, "div", { id: "radar-hud" });
+	const hudHeader = createEl(doc, "div", { class: "hud-header" });
+	const hudDragGrip = createEl(doc, "span", { class: "hud-drag-grip", "aria-hidden": "true" });
+	hudDragGrip.appendChild(
+		createSvgIcon(doc, 10, 14, "0 0 10 14", { fill: "currentColor" }, [
+			{ tag: "circle", attrs: { cx: "2.5", cy: "2.5", r: "1.25" } },
+			{ tag: "circle", attrs: { cx: "7.5", cy: "2.5", r: "1.25" } },
+			{ tag: "circle", attrs: { cx: "2.5", cy: "7", r: "1.25" } },
+			{ tag: "circle", attrs: { cx: "7.5", cy: "7", r: "1.25" } },
+			{ tag: "circle", attrs: { cx: "2.5", cy: "11.5", r: "1.25" } },
+			{ tag: "circle", attrs: { cx: "7.5", cy: "11.5", r: "1.25" } },
+		])
+	);
+	const hudHeaderTitle = createEl(doc, "div", { class: "hud-header-title" });
+	hudHeaderTitle.appendChild(createEl(doc, "span", undefined, "📍"));
+	hudHeaderTitle.appendChild(createEl(doc, "span", { id: "hud-note-title" }, "--"));
+	const hudCloseBtn = createEl(
+		doc,
+		"button",
+		{ class: "hud-close-btn", id: "hud-close", title: "关闭探针卡片" },
+		"✕"
+	);
+	hudHeader.append(hudDragGrip, hudHeaderTitle, hudCloseBtn);
+
+	const hudBody = createEl(doc, "div", { class: "hud-body" });
+	const hudRow = createEl(doc, "div", { class: "hud-row" });
+	hudRow.appendChild(createEl(doc, "span", { class: "hud-label" }, summitDomainLabel));
+	hudRow.appendChild(createEl(doc, "span", { class: "hud-value", id: "hud-peak-domain" }, "--"));
+
+	const neighborsSection = createEl(doc, "div", { class: "hud-section" });
+	const neighborsHeader = createEl(doc, "div", { class: "hud-section-header" });
+	neighborsHeader.appendChild(createEl(doc, "span", { class: "hud-section-title" }, semanticNeighborsTitle));
+	neighborsHeader.appendChild(createEl(doc, "span", { class: "hud-section-badge" }, semanticNeighborsBadge));
+	neighborsSection.append(
+		neighborsHeader,
+		createEl(doc, "div", { class: "hud-neighbors-list", id: "hud-neighbors" })
+	);
+
+	const wikilinksSection = createEl(doc, "div", { class: "hud-section" });
+	const wikilinksHeader = createEl(doc, "div", { class: "hud-section-header" });
+	wikilinksHeader.appendChild(createEl(doc, "span", { class: "hud-section-title" }, wikilinksSectionTitle));
+	wikilinksHeader.appendChild(createEl(doc, "span", { class: "hud-section-badge", id: "hud-wikilinks-count" }, "0"));
+	wikilinksSection.append(
+		wikilinksHeader,
+		createEl(doc, "div", { class: "hud-wikilinks-list", id: "hud-wikilinks" })
+	);
+
+	hudBody.append(hudRow, neighborsSection, wikilinksSection);
+	radarHud.append(hudHeader, hudBody);
+	frag.appendChild(radarHud);
+
+	if (data.showTimeSlider) {
+		const timeCapsule = createEl(doc, "div", { id: "time-slider-capsule", class: "minimized" });
+		const timeToggleBtn = createEl(doc, "button", {
+			id: "time-toggle-btn",
+			class: "time-capsule-toggle",
+			title: "折叠/展开时光轴",
+			"aria-expanded": "false",
+		});
+		timeToggleBtn.appendChild(
+			createSvgIcon(
+				doc,
+				14,
+				14,
+				"0 0 24 24",
+				{
+					fill: "none",
+					stroke: "currentColor",
+					"stroke-width": "2",
+					"stroke-linecap": "round",
+					"stroke-linejoin": "round",
+				},
+				[
+					{ tag: "path", attrs: { d: "M5 22h14" } },
+					{ tag: "path", attrs: { d: "M5 2h14" } },
+					{ tag: "path", attrs: { d: "M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22" } },
+					{ tag: "path", attrs: { d: "M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2" } },
+				]
+			)
+		);
+		const timeBody = createEl(doc, "div", { id: "time-capsule-content", class: "time-capsule-body" });
+		const timePlayBtn = createEl(doc, "button", {
+			id: "time-play-btn",
+			class: "time-btn time-play-btn",
+			title: "播放造山演化 (Play Time-lapse)",
+		});
+		timePlayBtn.appendChild(createEl(doc, "span", { id: "time-play-icon" }, "▶"));
+		const timeCenterBlock = createEl(doc, "div", { class: "time-center-block" });
+		const timeHeaderMeta = createEl(doc, "div", { class: "time-header-meta" });
+		timeHeaderMeta.appendChild(createEl(doc, "span", { id: "time-current-date", class: "time-date-text" }, "今日地貌"));
+		timeHeaderMeta.appendChild(createEl(doc, "span", { id: "time-count-badge", class: "time-badge" }, "全部笔记 (100%)"));
+		const timeTrackWrapper = createEl(doc, "div", { class: "time-track-wrapper" });
+		timeTrackWrapper.appendChild(createEl(doc, "span", { id: "time-min-label", class: "time-bound-label" }, "--"));
+		timeTrackWrapper.appendChild(
+			createEl(doc, "input", {
+				type: "range",
+				id: "time-range-input",
+				class: "time-slider",
+				min: "1",
+				max: "100",
+				value: "100",
+				step: "1",
+			})
+		);
+		timeTrackWrapper.appendChild(createEl(doc, "span", { id: "time-max-label", class: "time-bound-label" }, "最新"));
+		timeCenterBlock.append(timeHeaderMeta, timeTrackWrapper);
+		const timeResetBtn = createEl(
+			doc,
+			"button",
+			{
+				id: "time-reset-btn",
+				class: "time-btn time-reset-btn",
+				title: "回归最新地貌 (Present Day)",
+			},
+			"最新"
+		);
+		timeBody.append(timePlayBtn, timeCenterBlock, timeResetBtn);
+		timeCapsule.append(timeToggleBtn, timeBody);
+		frag.appendChild(timeCapsule);
+	}
+
+	frag.appendChild(
+		createEl(doc, "div", {
+			id: "folder-filter-bar",
+			role: "toolbar",
+			"aria-label": "Folder Filter",
+		})
+	);
+
+	const mainStage = createEl(doc, "div", { id: "main-stage" });
+	mainStage.appendChild(createEl(doc, "div", { id: "map-plot", class: "km-map-layer" }));
+	mainStage.appendChild(createEl(doc, "div", { id: "map-plot-3d", class: "km-map-layer" }));
+	mainStage.appendChild(createEl(doc, "div", { id: "paper-texture-overlay" }));
+	const peakLeadersSvg = doc.createElementNS(SVG_NS, "svg");
+	peakLeadersSvg.setAttribute("id", "peak-leaders-layer");
+	mainStage.appendChild(peakLeadersSvg);
+	mainStage.appendChild(createEl(doc, "div", { id: "peak-badges-layer" }));
+	mainStage.appendChild(createEl(doc, "div", { id: "search-rank-layer" }));
+	const hoverArcsSvg = doc.createElementNS(SVG_NS, "svg");
+	hoverArcsSvg.setAttribute("id", "km-hover-arcs");
+	mainStage.appendChild(hoverArcsSvg);
+	mainStage.appendChild(createEl(doc, "div", { id: "km-node-hover-ring" }));
+	mainStage.appendChild(createEl(doc, "div", { id: "km-node-hover-tooltip" }));
+	frag.appendChild(mainStage);
+
+	return frag;
 }
 
 export function mountKnowledgeMapInShadow(
@@ -342,8 +723,15 @@ export function mountKnowledgeMapInShadow(
 		hostEl.style.setProperty(k, v);
 	}
 
+	const ownerDoc = hostEl.ownerDocument;
 	const shadow = hostEl.shadowRoot || hostEl.attachShadow({ mode: "open" });
-	shadow.innerHTML = `<style>:host,:root{${varsCss}display:block;width:100%;height:100%;position:relative;overflow:hidden;}${rendererCss}</style><style id="theme-custom-style">${normalizeThemeCustomCss(theme.html_custom_css)}</style>${buildMapDomMarkup(data)}`;
+	const baseStyleEl = ownerDoc.createElement("style");
+	baseStyleEl.textContent = `:host,:root{${varsCss}display:block;width:100%;height:100%;position:relative;overflow:hidden;}${rendererCss}`;
+	const customStyleEl = ownerDoc.createElement("style");
+	customStyleEl.id = "theme-custom-style";
+	customStyleEl.textContent = normalizeThemeCustomCss(theme.html_custom_css);
+	const domFragment = buildMapDomFragment(ownerDoc, data);
+	shadow.replaceChildren(baseStyleEl, customStyleEl, domFragment);
 
 	return mountKnowledgeMap(shadow, data, callbacks);
 }

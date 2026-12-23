@@ -1,4 +1,4 @@
-import { buildFocusArcSvgMarkup, FocusArcInput, ScreenArcPoint } from "./focusArcs";
+import { FocusArcInput, renderFocusArcsSvg, ScreenArcPoint } from "./focusArcs";
 import { parseCssColor, sampleGridBilinear, smoothstep } from "./hillshade";
 import {
 	Km3dApi,
@@ -100,7 +100,7 @@ export function createMap3dController(options: Map3dOptions): Km3dApi {
 	const DEFAULT_Z_RATIO = 0.36;
 	const FLAT_EL = (89.6 * Math.PI) / 180;
 	const FLAT_Z_RATIO = 0.001;
-	const FLAT_POINT_SCALE = 1.5;
+	const FLAT_POINT_SCALE = 1;
 	const MIN_EL = (18 * Math.PI) / 180;
 	const MAX_EL = (85 * Math.PI) / 180;
 	const MIN_DIST = 0.78;
@@ -359,9 +359,9 @@ export function createMap3dController(options: Map3dOptions): Km3dApi {
 			const pCol = paletteCols[fIdx % paletteCols.length];
 			const baseSz = getNodeMarkerSize(pt);
 			if (isHubNode(pt)) {
-				pushPt(pt.x, pt.y, z + 0.028, baseSz * 0.68 + 5.2, hubRingCol, noEdge, 1);
+				pushPt(pt.x, pt.y, z + 0.028, baseSz + 7.5, hubRingCol, noEdge, 1);
 			}
-			pushPt(pt.x, pt.y, z + 0.022, baseSz * 0.66, pCol, edgeCol, 0);
+			pushPt(pt.x, pt.y, z + 0.022, baseSz, pCol, edgeCol, 0);
 		}
 
 		const whiteCol: [number, number, number, number] = [1, 1, 1, 0.95];
@@ -596,7 +596,7 @@ export function createMap3dController(options: Map3dOptions): Km3dApi {
 				});
 			}
 		}
-		arcsEl.innerHTML = buildFocusArcSvgMarkup(arcInputs, colors, densityRatio);
+		renderFocusArcsSvg(arcsEl, arcInputs, colors, densityRatio);
 	}
 
 	function sync3DFocusArcs(): void {

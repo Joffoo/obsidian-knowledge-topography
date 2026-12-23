@@ -114,7 +114,23 @@ function polylineToPathD(pts: Vec2[]): string {
 	return d;
 }
 
-function buildArrowPolygon(tip: Vec2, dir: Vec2, size: number, color: string): string {
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function createSvgEl(doc: Document, tag: string, attrs: Record<string, string>): SVGElement {
+	const el = doc.createElementNS(SVG_NS, tag);
+	for (const [k, v] of Object.entries(attrs)) {
+		el.setAttribute(k, v);
+	}
+	return el;
+}
+
+function createArrowPolygonEl(
+	doc: Document,
+	tip: Vec2,
+	dir: Vec2,
+	size: number,
+	color: string
+): SVGElement {
 	const bx = tip.x - dir.x * size;
 	const by = tip.y - dir.y * size;
 	const nx = -dir.y;
@@ -126,23 +142,31 @@ function buildArrowPolygon(tip: Vec2, dir: Vec2, size: number, color: string): s
 	const p2 = `${(bx + nx * hw).toFixed(1)},${(by + ny * hw).toFixed(1)}`;
 	const p3 = `${ix.toFixed(1)},${iy.toFixed(1)}`;
 	const p4 = `${(bx - nx * hw).toFixed(1)},${(by - ny * hw).toFixed(1)}`;
-	return `<polygon points="${p1} ${p2} ${p3} ${p4}" fill="${color}" />`;
+	return createSvgEl(doc, "polygon", {
+		points: `${p1} ${p2} ${p3} ${p4}`,
+		fill: color,
+	});
 }
 
-export function buildFocusArcSvgMarkup(
+export function renderFocusArcsSvg(
+	svgEl: SVGElement,
 	arcs: FocusArcInput[],
 	colors: FocusLinkColors,
 	densityRatio: number
-): string {
-	if (!arcs || arcs.length === 0) return "";
+): void {
+	if (!arcs || arcs.length === 0) {
+		svgEl.replaceChildren();
+		return;
+	}
+	const doc = svgEl.ownerDocument;
 	const baseSw = Number((1.85 - densityRatio * 0.55).toFixed(2));
 	const railSw = Number((baseSw * 0.72).toFixed(2));
 	const biSw = Number((2.15 - densityRatio * 0.65).toFixed(2));
 	const biGlowSw = Number((biSw + 2.4).toFixed(2));
 	const baseArrowSize = Number((8.4 - densityRatio * 2.2).toFixed(2));
 
-	const nonBiParts: string[] = [];
-	const biParts: string[] = [];
+	const nonBiEls: SVGElement[] = [];
+	const biEls: SVGElement[] = [];
 
 	for (let i = 0; i < arcs.length; i++) {
 		const arc = arcs[i];
@@ -173,50 +197,96 @@ export function buildFocusArcSvgMarkup(
 		if (!d) continue;
 
 		if (arc.kind === "bi") {
-			biParts.push(
-				`<path d="${d}" fill="none" stroke="${colors.bi}" stroke-width="${biGlowSw}" stroke-opacity="0.22" stroke-linecap="round" />`
+			biEls.push(
+				createSvgEl(doc, "path", {
+					d,
+					fill: "none",
+					stroke: colors.bi,
+					"stroke-width": String(biGlowSw),
+					"stroke-opacity": "0.22",
+					"stroke-linecap": "round",
+				})
 			);
-			biParts.push(
-				`<path d="${d}" fill="none" stroke="${colors.bi}" stroke-width="${biSw}" stroke-linecap="round" />`
+			biEls.push(
+				createSvgEl(doc, "path", {
+					d,
+					fill: "none",
+					stroke: colors.bi,
+					"stroke-width": String(biSw),
+					"stroke-linecap": "round",
+				})
 			);
 			if (needEndArrow) {
 				const tipEnd = sampleAtDist(arc.points, cum, dEnd);
 				const dirEnd = tangentAtEnd(arc.points, cum, dEnd, Math.min(6, trimmedLen));
-				biParts.push(buildArrowPolygon(tipEnd, dirEnd, arrowSize, colors.bi));
+				biEls.push(createArrowPolygonEl(doc, tipEnd, dirEnd, arrowSize, colors.bi));
 			}
 			if (needStartArrow) {
 				const tipStart = sampleAtDist(arc.points, cum, dStart);
 				const dirStart = tangentAtStart(arc.points, cum, dStart, Math.min(6, trimmedLen));
-				biParts.push(
-					buildArrowPolygon(tipStart, { x: -dirStart.x, y: -dirStart.y }, arrowSize, colors.bi)
+				biEls.push(
+					createArrowPolygonEl(doc, tipStart, { x: -dirStart.x, y: -dirStart.y }, arrowSize, colors.bi)
 				);
 			}
 		} else if (arc.kind === "out") {
-			nonBiParts.push(
-				`<path d="${d}" fill="none" stroke="${colors.out}" stroke-width="${railSw}" stroke-opacity="0.24" stroke-linecap="round" />`
+			nonBiEls.push(
+				createSvgEl(doc, "path", {
+					d,
+					fill: "none",
+					stroke: colors.out,
+					"stroke-width": String(railSw),
+					"stroke-opacity": "0.24",
+					"stroke-linecap": "round",
+				})
 			);
-			nonBiParts.push(
-				`<path d="${d}" fill="none" stroke="${colors.out}" stroke-width="${baseSw}" stroke-dasharray="7 5" stroke-linecap="round" class="km-arc-flow-out" />`
+			nonBiEls.push(
+				createSvgEl(doc, "path", {
+					d,
+					fill: "none",
+					stroke: colors.out,
+					"stroke-width": String(baseSw),
+					"stroke-dasharray": "7 5",
+					"stroke-linecap": "round",
+					class: "km-arc-flow-out",
+				})
 			);
 			if (needEndArrow) {
 				const tipEnd = sampleAtDist(arc.points, cum, dEnd);
 				const dirEnd = tangentAtEnd(arc.points, cum, dEnd, Math.min(6, trimmedLen));
-				nonBiParts.push(buildArrowPolygon(tipEnd, dirEnd, arrowSize, colors.out));
+				nonBiEls.push(createArrowPolygonEl(doc, tipEnd, dirEnd, arrowSize, colors.out));
 			}
 		} else {
-			nonBiParts.push(
-				`<path d="${d}" fill="none" stroke="${colors.in}" stroke-width="${railSw}" stroke-opacity="0.24" stroke-linecap="round" />`
+			nonBiEls.push(
+				createSvgEl(doc, "path", {
+					d,
+					fill: "none",
+					stroke: colors.in,
+					"stroke-width": String(railSw),
+					"stroke-opacity": "0.24",
+					"stroke-linecap": "round",
+				})
 			);
-			nonBiParts.push(
-				`<path d="${d}" fill="none" stroke="${colors.in}" stroke-width="${baseSw}" stroke-dasharray="2.5 5.5" stroke-linecap="round" class="km-arc-flow-in" />`
+			nonBiEls.push(
+				createSvgEl(doc, "path", {
+					d,
+					fill: "none",
+					stroke: colors.in,
+					"stroke-width": String(baseSw),
+					"stroke-dasharray": "2.5 5.5",
+					"stroke-linecap": "round",
+					class: "km-arc-flow-in",
+				})
 			);
 			if (needEndArrow) {
 				const tipEnd = sampleAtDist(arc.points, cum, dEnd);
 				const dirEnd = tangentAtEnd(arc.points, cum, dEnd, Math.min(6, trimmedLen));
-				nonBiParts.push(buildArrowPolygon(tipEnd, dirEnd, arrowSize, colors.in));
+				nonBiEls.push(createArrowPolygonEl(doc, tipEnd, dirEnd, arrowSize, colors.in));
 			}
 		}
 	}
 
-	return nonBiParts.concat(biParts).join("");
+	const frag = doc.createDocumentFragment();
+	for (const el of nonBiEls) frag.appendChild(el);
+	for (const el of biEls) frag.appendChild(el);
+	svgEl.replaceChildren(frag);
 }

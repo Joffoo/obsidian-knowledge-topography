@@ -1,5 +1,6 @@
 import { MapData } from "../types";
 import { CompactBootstrapData, CompactPointTuple } from "../renderer/types";
+import { getDefaultShadowMount, RENDERER_FACTORY } from "../renderer/factory";
 import { THEMES, getTheme } from "./themes";
 import { buildRootVarsCss } from "./mapStyles";
 
@@ -54,10 +55,22 @@ function round4(n: number): number {
 
 const RENDERER_JS = __KM_RENDERER_JS__;
 const RENDERER_CSS = __KM_RENDERER_CSS__;
+let cachedShadowMount: ReturnType<typeof getDefaultShadowMount> | null = null;
 
 export class HtmlMapGenerator {
 	static getRendererJs(): string {
+		if (RENDERER_FACTORY) {
+			return `(${RENDERER_FACTORY.toString()})();`;
+		}
 		return RENDERER_JS;
+	}
+
+	static getShadowMount(): ReturnType<typeof getDefaultShadowMount> {
+		if (cachedShadowMount) {
+			return cachedShadowMount;
+		}
+		cachedShadowMount = RENDERER_FACTORY ? RENDERER_FACTORY() : getDefaultShadowMount();
+		return cachedShadowMount;
 	}
 
 	static getRendererCss(): string {
@@ -177,7 +190,7 @@ export class HtmlMapGenerator {
 		const rootVarsCss = buildRootVarsCss(theme);
 		const customCss = theme.htmlCustomCss.replace(/body::before/g, ":host::before, body::before");
 		const bootstrapPayload = HtmlMapGenerator.buildBootstrapData(options);
-		const escapedRendererJs = escapeInlineScript(RENDERER_JS);
+		const escapedRendererJs = escapeInlineScript(HtmlMapGenerator.getRendererJs());
 
 		return `<!DOCTYPE html>
 <html lang="${options.locale === "en" ? "en" : "zh-CN"}" data-theme="${styleKey}" data-dark="${isDark ? "true" : "false"}">

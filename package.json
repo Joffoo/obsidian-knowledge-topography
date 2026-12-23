@@ -1,11 +1,12 @@
 {
   "name": "knowledge-topography",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Interactive semantic topographic contour map for your vault. Explore note density, clusters, and peaks as a living landscape.",
   "main": "main.js",
   "scripts": {
     "dev": "node esbuild.config.mjs",
-    "build": "node esbuild.config.mjs production"
+    "build": "node esbuild.config.mjs production",
+    "test": "node --test tests/*.test.mjs"
   },
   "keywords": [
     "obsidian",

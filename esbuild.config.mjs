@@ -17,6 +17,7 @@ async function buildRendererAssets() {
 			entryPoints: ["src/renderer/standaloneEntry.ts"],
 			bundle: true,
 			format: "iife",
+			globalName: "__kmR",
 			target: "es2020",
 			minify: prod,
 			write: false,
@@ -45,6 +46,18 @@ async function buildRendererAssets() {
 	return { js, css, workerJs };
 }
 
+function createRendererFactoryPlugin(rendererJs) {
+	return {
+		name: "km-renderer-factory",
+		setup(build) {
+			build.onLoad({ filter: /[\\/]src[\\/]renderer[\\/]factory\.ts$/ }, () => ({
+				contents: `export function RENDERER_FACTORY(){${rendererJs};return __kmR.mountKnowledgeMapInShadow}\nexport function getDefaultShadowMount(){return RENDERER_FACTORY()}`,
+				loader: "js",
+			}));
+		},
+	};
+}
+
 function createPluginOptions(rendererAssets) {
 	return {
 		banner: {
@@ -52,8 +65,9 @@ function createPluginOptions(rendererAssets) {
 		},
 		entryPoints: ["src/main.ts"],
 		bundle: true,
+		plugins: [createRendererFactoryPlugin(rendererAssets.js)],
 		define: {
-			__KM_RENDERER_JS__: JSON.stringify(rendererAssets.js),
+			__KM_RENDERER_JS__: '""',
 			__KM_RENDERER_CSS__: JSON.stringify(rendererAssets.css),
 			__KM_UMAP_WORKER_JS__: JSON.stringify(rendererAssets.workerJs),
 		},

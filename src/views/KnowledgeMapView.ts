@@ -1,39 +1,11 @@
 import { ItemView, WorkspaceLeaf, Notice, TFile } from "obsidian";
 import { HtmlMapGenerator } from "../services/htmlGenerator";
 import { resolveNoteTimestamp } from "../services/indexer";
-import {
-	CompactBootstrapData,
-	RendererBootstrapData,
-	RendererHostCallbacks,
-	RendererMountHandle,
-} from "../renderer/types";
+import { RendererMountHandle } from "../renderer/types";
 import KnowledgeMapPlugin from "../main";
 import { t } from "../i18n";
 
 export const KNOWLEDGE_MAP_VIEW_TYPE = "knowledge-map-view";
-
-type ShadowMountFn = (
-	hostEl: HTMLElement,
-	data: RendererBootstrapData | CompactBootstrapData,
-	callbacks?: RendererHostCallbacks,
-	rendererCss?: string
-) => RendererMountHandle;
-
-let loadedShadowMount: ShadowMountFn | null = null;
-
-function ensureShadowMount(): ShadowMountFn {
-	if (loadedShadowMount) {
-		return loadedShadowMount;
-	}
-	const g = globalThis as unknown as { __KM_MOUNT_IN_SHADOW__?: ShadowMountFn };
-	const init = new Function(HtmlMapGenerator.getRendererJs());
-	init();
-	if (typeof g.__KM_MOUNT_IN_SHADOW__ !== "function") {
-		throw new Error("Failed to initialize Knowledge Map renderer");
-	}
-	loadedShadowMount = g.__KM_MOUNT_IN_SHADOW__;
-	return loadedShadowMount;
-}
 
 export class KnowledgeMapView extends ItemView {
 	private plugin: KnowledgeMapPlugin;
@@ -268,7 +240,7 @@ export class KnowledgeMapView extends ItemView {
 		});
 
 		this.disposeMap();
-		const mountInShadow = ensureShadowMount();
+		const mountInShadow = HtmlMapGenerator.getShadowMount();
 		this.mapHandle = mountInShadow(
 			this.mountEl,
 			bootstrapData,

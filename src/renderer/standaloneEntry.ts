@@ -1,5 +1,5 @@
 import { mountKnowledgeMap } from "./app2d";
-import { buildMapDomMarkup, decodeBootstrapData, mountKnowledgeMapInShadow } from "./mount";
+import { buildMapDomFragment, decodeBootstrapData, mountKnowledgeMapInShadow } from "./mount";
 import { CompactBootstrapData, RendererBootstrapData } from "./types";
 
 const g = globalThis as unknown as {
@@ -14,7 +14,7 @@ function boot(): void {
 	if (!raw) return;
 	const data = decodeBootstrapData(raw);
 	if (!document.getElementById("main-stage")) {
-		document.body.innerHTML = buildMapDomMarkup(data);
+		document.body.replaceChildren(buildMapDomFragment(document, data));
 	}
 	mountKnowledgeMap(document.body, data, {
 		onOpenNote: (url: string) => {
@@ -30,3 +30,5 @@ if (g.__KM_BOOTSTRAP__) {
 		boot();
 	}
 }
+
+export { mountKnowledgeMapInShadow };

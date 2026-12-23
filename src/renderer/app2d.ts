@@ -1,6 +1,6 @@
 import { createMap3dController } from "./app3d";
 import { Canvas2DRenderer, IncrementalKdeGrid } from "./canvas2d";
-import { buildFocusArcSvgMarkup, FocusArcInput, ScreenArcPoint } from "./focusArcs";
+import { FocusArcInput, renderFocusArcsSvg, ScreenArcPoint } from "./focusArcs";
 import { SpatialGrid } from "./spatialGrid";
 import {
 	FocusLinkColors,
@@ -19,14 +19,6 @@ import {
 
 function byId<T extends Element = HTMLElement>(root: ParentNode, id: string): T | null {
 	return root.querySelector(`#${id}`) as T | null;
-}
-
-function escapeBadgeHtml(str: string | undefined): string {
-	return String(str || "")
-		.replace(/&/g, "&amp;")
-		.replace(/</g, "&lt;")
-		.replace(/>/g, "&gt;")
-		.replace(/"/g, "&quot;");
 }
 
 function buildRuntimeSwatchGradient(theme: RendererTheme): string {
@@ -370,7 +362,7 @@ export function mountKnowledgeMap(
 				});
 			}
 		}
-		arcsEl.innerHTML = buildFocusArcSvgMarkup(arcInputs, colors, densityRatio);
+		renderFocusArcsSvg(arcsEl, arcInputs, colors, densityRatio);
 	}
 
 	function findSearchMatchPercent(normPath: string): number | null {
@@ -433,28 +425,42 @@ export function mountKnowledgeMap(
 			inSet.forEach((p) => uniqueLinks.add(p));
 			const linkCount = uniqueLinks.size;
 			const simPct = typeof matchPct === "number" ? matchPct : findSearchMatchPercent(normPath);
-			const metaParts = [
-				`<span class="km-node-tt-dot" style="background:${dotColor};"></span>`,
-				`<span>${escapeBadgeHtml(folderName)}</span>`,
-			];
+			const titleEl = ownerDoc.createElement("div");
+			titleEl.className = "km-node-tt-title";
+			titleEl.textContent = pt.title || pt.path;
+
+			const metaEl = ownerDoc.createElement("div");
+			metaEl.className = "km-node-tt-meta";
+			const dotEl = ownerDoc.createElement("span");
+			dotEl.className = "km-node-tt-dot";
+			dotEl.style.backgroundColor = dotColor;
+			const folderEl = ownerDoc.createElement("span");
+			folderEl.textContent = folderName;
+			metaEl.append(dotEl, folderEl);
 			if (domainLabel) {
-				metaParts.push(`<span>·</span><span>${escapeBadgeHtml(domainLabel)}</span>`);
+				const sepEl = ownerDoc.createElement("span");
+				sepEl.textContent = "·";
+				const domainEl = ownerDoc.createElement("span");
+				domainEl.textContent = domainLabel;
+				metaEl.append(sepEl, domainEl);
 			}
 			if (linkCount > 0) {
-				metaParts.push(
-					`<span class="km-node-tt-links">${linkCount}${isZh ? " 双链" : " links"}</span>`
-				);
+				const linksEl = ownerDoc.createElement("span");
+				linksEl.className = "km-node-tt-links";
+				linksEl.textContent = `${linkCount}${isZh ? " 双链" : " links"}`;
+				metaEl.appendChild(linksEl);
 			}
 			if (typeof simPct === "number") {
-				metaParts.push(
-					`<span class="km-node-tt-match">${simPct}%${isZh ? " 匹配" : " match"}</span>`
-				);
+				const matchEl = ownerDoc.createElement("span");
+				matchEl.className = "km-node-tt-match";
+				matchEl.textContent = `${simPct}%${isZh ? " 匹配" : " match"}`;
+				metaEl.appendChild(matchEl);
 			}
-			const hint = isZh ? "点击在 Obsidian 中打开" : "CLICK TO OPEN IN OBSIDIAN";
-			tip.innerHTML =
-				`<div class="km-node-tt-title">${escapeBadgeHtml(pt.title || pt.path)}</div>` +
-				`<div class="km-node-tt-meta">${metaParts.join("")}</div>` +
-				`<div class="km-node-tt-hint">${hint}</div>`;
+
+			const hintEl = ownerDoc.createElement("div");
+			hintEl.className = "km-node-tt-hint";
+			hintEl.textContent = isZh ? "点击在 Obsidian 中打开" : "CLICK TO OPEN IN OBSIDIAN";
+			tip.replaceChildren(titleEl, metaEl, hintEl);
 		}
 		positionNodeHoverCard(sx, sy);
 	}
@@ -596,20 +602,36 @@ export function mountKnowledgeMap(
 		}
 	}
 
-	function buildPeakBadgeInner(theme: RendererTheme, marker: string, label: string): string {
+	function renderPeakBadgeContent(
+		node: HTMLElement,
+		theme: RendererTheme,
+		marker: string,
+		label: string
+	): void {
 		const badgeType = theme.peak_badge_type || "stamp";
-		const safeMarker = escapeBadgeHtml(marker);
-		const safeLabel = escapeBadgeHtml(label);
+		const markerSpan = ownerDoc.createElement("span");
+		markerSpan.className = "km-peak-marker";
+		const labelSpan = ownerDoc.createElement("span");
+		labelSpan.className = "km-peak-label";
+
 		if (badgeType === "star") {
-			return `<span class='km-peak-marker'>✦ ${safeMarker}</span><span class='km-peak-label'>${safeLabel}</span>`;
+			markerSpan.textContent = `✦ ${marker}`;
+			labelSpan.textContent = label;
+		} else if (badgeType === "hud_dot") {
+			const dotSpan = ownerDoc.createElement("span");
+			dotSpan.className = "km-peak-dot";
+			const textSpan = ownerDoc.createElement("span");
+			textSpan.textContent = marker;
+			markerSpan.append(dotSpan, textSpan);
+			labelSpan.textContent = label.toUpperCase();
+		} else if (badgeType === "swiss_box" || badgeType === "crosshair") {
+			markerSpan.textContent = marker;
+			labelSpan.textContent = label.toUpperCase();
+		} else {
+			markerSpan.textContent = marker;
+			labelSpan.textContent = label;
 		}
-		if (badgeType === "hud_dot") {
-			return `<span class='km-peak-marker'><span class='km-peak-dot'></span><span>${safeMarker}</span></span><span class='km-peak-label'>${safeLabel.toUpperCase()}</span>`;
-		}
-		if (badgeType === "swiss_box" || badgeType === "crosshair") {
-			return `<span class='km-peak-marker'>${safeMarker}</span><span class='km-peak-label'>${safeLabel.toUpperCase()}</span>`;
-		}
-		return `<span class='km-peak-marker'>${safeMarker}</span><span class='km-peak-label'>${safeLabel}</span>`;
+		node.replaceChildren(markerSpan, labelSpan);
 	}
 
 	function smoothZoomToPeak(clusterIdx: number): void {
@@ -669,7 +691,7 @@ export function mountKnowledgeMap(
 			const label = themesLabels[i] || `PEAK ${i + 1}`;
 			node.setAttribute("data-badge-type", badgeType);
 			node.style.fontFamily = theme.font_family_web;
-			node.innerHTML = buildPeakBadgeInner(theme, marker, label);
+			renderPeakBadgeContent(node, theme, marker, label);
 			node.classList.toggle("is-hidden", !peakVisibleFlags[i]);
 		}
 		peakSizeCache = peakBadgeNodes.map((node) => {
@@ -807,33 +829,39 @@ export function mountKnowledgeMap(
 			? "rgba(226, 241, 255, 0.42)"
 			: "rgba(28, 35, 33, 0.34)";
 		const dotColor = curTheme.accent_color || leaderColor;
-		const leaderParts: string[] = [];
+		const svgNs = "http://www.w3.org/2000/svg";
+		const leaderFrag = ownerDoc.createDocumentFragment();
 
 		for (let i = 0; i < items.length; i++) {
 			const it = items[i];
 			const tx = Math.round(it.cx - it.w / 2);
 			const ty = Math.round(it.cy - it.h / 2);
 			it.node.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
-			it.node.style.opacity = "1";
-			it.node.style.pointerEvents = "auto";
 
 			const dist = Math.hypot(it.cx - it.ax, it.cy - it.ay);
 			if (dist > 34) {
 				const attachX = Math.max(tx + 8, Math.min(tx + it.w - 8, it.ax));
 				const attachY = it.cy < it.ay ? ty + it.h : ty;
-				leaderParts.push(
-					`<line x1="${it.ax.toFixed(1)}" y1="${it.ay.toFixed(1)}" x2="${attachX.toFixed(
-						1
-					)}" y2="${attachY.toFixed(
-						1
-					)}" stroke="${leaderColor}" stroke-width="1" stroke-dasharray="2.5 3" />` +
-						`<circle cx="${it.ax.toFixed(1)}" cy="${it.ay.toFixed(
-							1
-						)}" r="2.6" fill="${dotColor}" opacity="0.82" />`
-				);
+				const lineEl = ownerDoc.createElementNS(svgNs, "line");
+				lineEl.setAttribute("x1", it.ax.toFixed(1));
+				lineEl.setAttribute("y1", it.ay.toFixed(1));
+				lineEl.setAttribute("x2", attachX.toFixed(1));
+				lineEl.setAttribute("y2", attachY.toFixed(1));
+				lineEl.setAttribute("stroke", leaderColor);
+				lineEl.setAttribute("stroke-width", "1");
+				lineEl.setAttribute("stroke-dasharray", "2.5 3");
+				leaderFrag.appendChild(lineEl);
+
+				const circleEl = ownerDoc.createElementNS(svgNs, "circle");
+				circleEl.setAttribute("cx", it.ax.toFixed(1));
+				circleEl.setAttribute("cy", it.ay.toFixed(1));
+				circleEl.setAttribute("r", "2.6");
+				circleEl.setAttribute("fill", dotColor);
+				circleEl.setAttribute("opacity", "0.82");
+				leaderFrag.appendChild(circleEl);
 			}
 		}
-		leaders.innerHTML = leaderParts.join("");
+		leaders.replaceChildren(leaderFrag);
 	}
 
 	function updatePeakPositionsNow(): void {
@@ -1291,7 +1319,7 @@ export function mountKnowledgeMap(
 			byId(root, "theme-custom-style") ||
 			(isStandaloneBody ? ownerDoc.getElementById("theme-custom-style") : null);
 		if (customStyleEl) {
-			customStyleEl.innerHTML = (theme.html_custom_css || "").replace(
+			customStyleEl.textContent = (theme.html_custom_css || "").replace(
 				/body::before/g,
 				":host::before, body::before"
 			);
@@ -1303,13 +1331,6 @@ export function mountKnowledgeMap(
 
 		ensurePeakBadges(theme);
 		renderFolderFilterBar(theme);
-
-		const resultBadges = root.querySelectorAll<HTMLElement>(".search-item-badge");
-		resultBadges.forEach((b) => {
-			b.style.background = "";
-			b.style.color = "";
-			b.style.borderColor = "";
-		});
 
 		updateFocusLinks();
 		updateSearchRankPositionsNow();
@@ -1336,7 +1357,7 @@ export function mountKnowledgeMap(
 
 		if (error) {
 			setPanelExpanded(true);
-			searchStatusBar.style.display = "flex";
+			searchStatusBar.classList.remove("is-hidden");
 			searchStatusBar.textContent = error;
 			searchResultsList.innerHTML = "";
 			lastSearchResults = null;
@@ -1345,7 +1366,7 @@ export function mountKnowledgeMap(
 			if (km3d && km3d.isActive()) {
 				km3d.onSearchResults(null);
 			}
-			if (searchToggleBtn) searchToggleBtn.style.display = "none";
+			if (searchToggleBtn) searchToggleBtn.classList.add("is-hidden");
 			return;
 		}
 
@@ -1354,7 +1375,7 @@ export function mountKnowledgeMap(
 		lastSelectedResultIndex = 0;
 		if (safeResults.length === 0) {
 			setPanelExpanded(true);
-			searchStatusBar.style.display = "flex";
+			searchStatusBar.classList.remove("is-hidden");
 			searchStatusBar.textContent = isZh
 				? "地貌中未探寻到相关山峰"
 				: "No related summits found";
@@ -1363,16 +1384,16 @@ export function mountKnowledgeMap(
 			if (km3d && km3d.isActive()) {
 				km3d.onSearchResults(null);
 			}
-			if (searchToggleBtn) searchToggleBtn.style.display = "none";
+			if (searchToggleBtn) searchToggleBtn.classList.add("is-hidden");
 			return;
 		}
 
 		if (searchToggleBtn) {
-			searchToggleBtn.style.display = "flex";
+			searchToggleBtn.classList.remove("is-hidden");
 		}
 		setPanelExpanded(true);
-		searchStatusBar.style.display = "flex";
-		searchStatusBar.innerHTML = `${isZh ? "探寻到 " : "Found "}${safeResults.length}${
+		searchStatusBar.classList.remove("is-hidden");
+		searchStatusBar.textContent = `${isZh ? "探寻到 " : "Found "}${safeResults.length}${
 			isZh ? " 处相关山脉知识" : " summits"
 		}`;
 		searchResultsList.innerHTML = "";
@@ -1388,19 +1409,30 @@ export function mountKnowledgeMap(
 		safeResults.forEach((item, index) => {
 			const itemEl = ownerDoc.createElement("div");
 			itemEl.className = `search-result-item${index === 0 ? " selected" : ""}`;
-			const safeTitle = escapeBadgeHtml(item.title || item.path);
-			const safeDomain = escapeBadgeHtml(item.clusterDomain || "");
-			const safeFolder = escapeBadgeHtml(item.folder || "/");
+			const titleText = item.title || item.path;
+			const domainText = item.clusterDomain || "";
+			const folderText = item.folder || "/";
 			const simPct = typeof item.similarityPercent === "number" ? item.similarityPercent : 0;
-			itemEl.innerHTML =
-				`<div class="search-item-top">` +
-				`<span class="search-item-title" title="${safeTitle}">${safeTitle}</span>` +
-				`<span class="search-item-badge">${simPct}% ${isZh ? "匹配" : ""}</span>` +
-				`</div>` +
-				`<div class="search-item-bottom">` +
-				`<span class="search-item-domain">⛰️ ${safeDomain}</span>` +
-				`<span class="search-item-folder">${safeFolder}</span>` +
-				`</div>`;
+			const topEl = ownerDoc.createElement("div");
+			topEl.className = "search-item-top";
+			const titleEl = ownerDoc.createElement("span");
+			titleEl.className = "search-item-title";
+			titleEl.title = titleText;
+			titleEl.textContent = titleText;
+			const badgeEl = ownerDoc.createElement("span");
+			badgeEl.className = "search-item-badge";
+			badgeEl.textContent = `${simPct}% ${isZh ? "匹配" : ""}`;
+			topEl.append(titleEl, badgeEl);
+			const bottomEl = ownerDoc.createElement("div");
+			bottomEl.className = "search-item-bottom";
+			const domainEl = ownerDoc.createElement("span");
+			domainEl.className = "search-item-domain";
+			domainEl.textContent = `⛰️ ${domainText}`;
+			const folderEl = ownerDoc.createElement("span");
+			folderEl.className = "search-item-folder";
+			folderEl.textContent = folderText;
+			bottomEl.append(domainEl, folderEl);
+			itemEl.replaceChildren(topEl, bottomEl);
 
 			itemEl.addEventListener("click", () => {
 				const prevSelected = searchResultsList.querySelector(".selected");
@@ -1727,7 +1759,20 @@ export function mountKnowledgeMap(
 		const hudCloseBtn = byId<HTMLButtonElement>(root, "hud-close");
 		const hudHeaderEl = hudEl ? hudEl.querySelector<HTMLElement>(".hud-header") : null;
 		let isHudDragged = false;
+		let hudPosLeft: number | null = null;
+		let hudPosTop: number | null = null;
 		let hudDragState: HudDragState | null = null;
+
+		function setHudPosition(left: number, top: number): void {
+			if (!hudEl) return;
+			const rx = Math.round(left);
+			const ry = Math.round(top);
+			hudPosLeft = rx;
+			hudPosTop = ry;
+			hudEl.style.setProperty("--km-hud-left", `${rx}px`);
+			hudEl.style.setProperty("--km-hud-top", `${ry}px`);
+			hudEl.classList.add("is-positioned");
+		}
 
 		function getHudBoundsParent(): HTMLElement {
 			return hudEl && hudEl.offsetParent instanceof HTMLElement ? hudEl.offsetParent : hostEl;
@@ -1752,13 +1797,13 @@ export function mountKnowledgeMap(
 
 		resetRadarHudPosition = (): void => {
 			isHudDragged = false;
+			hudPosLeft = null;
+			hudPosTop = null;
 			hudDragState = null;
 			if (!hudEl) return;
-			hudEl.style.left = "";
-			hudEl.style.top = "";
-			hudEl.style.right = "";
-			hudEl.style.bottom = "";
-			hudEl.classList.remove("is-dragging");
+			hudEl.style.removeProperty("--km-hud-left");
+			hudEl.style.removeProperty("--km-hud-top");
+			hudEl.classList.remove("is-positioned", "is-dragging");
 		};
 
 		if (hudEl && hudHeaderEl) {
@@ -1792,10 +1837,7 @@ export function mountKnowledgeMap(
 				const dy = e.clientY - hudDragState.startY;
 				if (!isHudDragged && dx === 0 && dy === 0) return;
 				const clamped = clampHudPosition(hudDragState.startLeft + dx, hudDragState.startTop + dy);
-				hudEl.style.left = `${Math.round(clamped.left)}px`;
-				hudEl.style.top = `${Math.round(clamped.top)}px`;
-				hudEl.style.right = "auto";
-				hudEl.style.bottom = "auto";
+				setHudPosition(clamped.left, clamped.top);
 				isHudDragged = true;
 			};
 
@@ -1843,12 +1885,9 @@ export function mountKnowledgeMap(
 
 			addManagedListener(window, "resize", () => {
 				if (!isHudDragged || !hudEl.classList.contains("active")) return;
-				const curLeft = parseFloat(hudEl.style.left);
-				const curTop = parseFloat(hudEl.style.top);
-				if (!isNaN(curLeft) && !isNaN(curTop)) {
-					const clamped = clampHudPosition(curLeft, curTop);
-					hudEl.style.left = `${Math.round(clamped.left)}px`;
-					hudEl.style.top = `${Math.round(clamped.top)}px`;
+				if (hudPosLeft !== null && hudPosTop !== null) {
+					const clamped = clampHudPosition(hudPosLeft, hudPosTop);
+					setHudPosition(clamped.left, clamped.top);
 				}
 			});
 		}
@@ -1910,10 +1949,14 @@ export function mountKnowledgeMap(
 			if (!query) return;
 			if (searchStatusBar && searchResultsPanel && searchResultsList) {
 				setPanelExpanded(true);
-				searchStatusBar.style.display = "flex";
-				searchStatusBar.innerHTML =
-					`<span style="display:inline-block; font-size:13px; animation: spin 1s linear infinite;">🧭</span> ` +
-					(isZh ? "正在理解并寻山..." : "Searching terrain...");
+				searchStatusBar.classList.remove("is-hidden");
+				const spinnerEl = ownerDoc.createElement("span");
+				spinnerEl.className = "search-status-spinner";
+				spinnerEl.textContent = "🧭";
+				const statusText = ownerDoc.createTextNode(
+					` ${isZh ? "正在理解并寻山..." : "Searching terrain..."}`
+				);
+				searchStatusBar.replaceChildren(spinnerEl, statusText);
 				searchResultsList.innerHTML = "";
 			}
 			if (callbacks.onSearchQuery) {
@@ -1942,7 +1985,7 @@ export function mountKnowledgeMap(
 			if (km3d && km3d.isActive()) {
 				km3d.onSearchResults(null);
 			}
-			if (searchToggleBtn) searchToggleBtn.style.display = "none";
+			if (searchToggleBtn) searchToggleBtn.classList.add("is-hidden");
 		}
 
 		if (searchInput) {
@@ -1957,7 +2000,7 @@ export function mountKnowledgeMap(
 			});
 			addManagedListener(searchInput, "input", () => {
 				if (searchClearBtn) {
-					searchClearBtn.style.display = searchInput.value ? "flex" : "none";
+					searchClearBtn.classList.toggle("is-hidden", !searchInput.value);
 				}
 			});
 			addManagedListener(searchInput, "focus", () => {
@@ -1987,7 +2030,7 @@ export function mountKnowledgeMap(
 			addManagedListener(searchClearBtn, "click", () => {
 				if (searchInput) {
 					searchInput.value = "";
-					searchClearBtn.style.display = "none";
+					searchClearBtn.classList.add("is-hidden");
 				}
 				closeSearch();
 			});
