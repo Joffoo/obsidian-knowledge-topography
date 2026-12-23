@@ -272,7 +272,7 @@ before(async () => {
 			locale: "zh",
 		})
 	);
-	const shadowHtml = `<!DOCTYPE html><html><head><meta charset="UTF-8"><style>html,body,#host{margin:0;width:100vw;height:100vh;overflow:hidden;}</style></head><body><div id="host"></div><script>${rendererJs.replace(/<\/(script)/gi, "<\\/$1")}</script><script>window.__kmShadowHandle = window.__KM_MOUNT_IN_SHADOW__(document.getElementById("host"), ${bootstrapJson}, { onSearchQuery: () => new Promise((resolve) => { window.__resolvePendingSearch = resolve; }) }, ${JSON.stringify(rendererCss)});</script></body></html>`;
+	const shadowHtml = `<!DOCTYPE html><html><head><meta charset="UTF-8"><style>html,body,#host{margin:0;width:100vw;height:100vh;overflow:hidden;}</style></head><body><div id="host"></div><script>${rendererJs.replace(/<\/(script)/gi, "<\\/$1")}</script><script>window.__kmShadowBootstrap = ${bootstrapJson};window.__kmShadowHandle = window.__KM_MOUNT_IN_SHADOW__(document.getElementById("host"), window.__kmShadowBootstrap, { onSearchQuery: () => new Promise((resolve) => { window.__resolvePendingSearch = resolve; }) }, ${JSON.stringify(rendererCss)});</script></body></html>`;
 
 	server = http.createServer((req, res) => {
 		res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
@@ -403,7 +403,20 @@ async function loadPage(route) {
 	consoleErrors.length = 0;
 	pageErrors.length = 0;
 	await cdp.send("Page.navigate", { url: `${baseUrl}${route}` });
-	await new Promise((resolve) => setTimeout(resolve, 600));
+	for (let i = 0; i < 40; i++) {
+		try {
+			const ready = await cdp.evaluate(`(() => {
+				if (document.readyState !== "complete") return false;
+				const host = document.getElementById("host");
+				if (host) return !!(host.shadowRoot && host.shadowRoot.getElementById("main-stage"));
+				return !!document.getElementById("main-stage");
+			})()`);
+			if (ready) return;
+		} catch {
+			void 0;
+		}
+		await new Promise((resolve) => setTimeout(resolve, 125));
+	}
 }
 
 test("standalone and shadow mounts expose landmarks and hide search controls via .is-hidden", async (t) => {
@@ -838,4 +851,48 @@ test("minified single-copy renderer factory boots standalone HTML cleanly", asyn
 	assert.ok(state.brandText.includes("FACTORYVAULT"));
 	assert.deepEqual(consoleErrors, []);
 	assert.deepEqual(pageErrors, []);
+});
+
+test("shadow mount succeeds when Obsidian Node.prototype.createEl is present", async (t) => {
+	if (!edgePath) {
+		t.skip("msedge.exe not found");
+		return;
+	}
+
+	await loadPage("/shadow");
+	for (let i = 0; i < 20; i++) {
+		const ready = await cdp.evaluate(`typeof window.__KM_MOUNT_IN_SHADOW__ === "function"`);
+		if (ready) break;
+		await new Promise((resolve) => setTimeout(resolve, 150));
+	}
+	const result = await cdp.evaluate(`(() => {
+		const origCreateEl = Node.prototype.createEl;
+		Node.prototype.createEl = function(tag) {
+			const el = document.createElement(tag);
+			this.appendChild(el);
+			return el;
+		};
+		try {
+			const host = document.createElement("div");
+			host.style.width = "800px";
+			host.style.height = "600px";
+			document.body.appendChild(host);
+			const handle = window.__KM_MOUNT_IN_SHADOW__(host, window.__kmShadowBootstrap);
+			const ok = !!host.shadowRoot && !!host.shadowRoot.getElementById("main-stage");
+			if (handle && typeof handle.destroy === "function") handle.destroy();
+			host.remove();
+			return { ok, error: null };
+		} catch (err) {
+			return { ok: false, error: err && err.message ? err.message : String(err) };
+		} finally {
+			if (origCreateEl === undefined) {
+				delete Node.prototype.createEl;
+			} else {
+				Node.prototype.createEl = origCreateEl;
+			}
+		}
+	})()`);
+
+	assert.equal(result.error, null);
+	assert.equal(result.ok, true);
 });
