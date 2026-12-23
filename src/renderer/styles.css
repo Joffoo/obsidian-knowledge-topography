@@ -518,7 +518,7 @@ body[data-view-mode="25d"] #paper-texture-overlay,
     box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
 }
 .scatterlayer .trace.lines path {
-    pointer-events: none !important;
+    pointer-events: none;
 }
 .capsule-divider {
     width: 1px;
@@ -811,11 +811,11 @@ body[data-dark="true"] .style-dropdown-menu,
     box-shadow: 0 0 0 2px var(--km-accent-soft), 0 4px 14px rgba(0, 0, 0, 0.32);
     z-index: 10;
 }
-.km-search-rank-badge.is-offscreen {
+#search-rank-layer .km-search-rank-badge.is-offscreen {
     visibility: hidden;
-    opacity: 0 !important;
-    pointer-events: none !important;
-    transition: none !important;
+    opacity: 0;
+    pointer-events: none;
+    transition: none;
 }
 .km-peak-badge {
     position: absolute;
@@ -1046,11 +1046,11 @@ body[data-dark="true"] .style-dropdown-menu,
     opacity: 0;
     pointer-events: none;
 }
-.km-peak-badge.is-offscreen {
+#peak-badges-layer .km-peak-badge.is-offscreen {
     visibility: hidden;
-    opacity: 0 !important;
-    pointer-events: none !important;
-    transition: none !important;
+    opacity: 0;
+    pointer-events: none;
+    transition: none;
 }
 #radar-hud {
     position: absolute;

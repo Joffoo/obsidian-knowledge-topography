@@ -72,13 +72,6 @@ function getNodeModule<T>(name: string): T | null {
 			return (win["require"] as (n: string) => T)(name);
 		}
 	}
-	if (typeof require === "function") {
-		try {
-			return require(name) as T;
-		} catch {
-			return null;
-		}
-	}
 	return null;
 }
 
@@ -167,6 +160,7 @@ function downloadViaHttps(
 					fsModule.unlinkSync(tmpPath);
 				}
 			} catch {
+				void 0;
 			}
 			reject(err);
 		};
@@ -311,6 +305,7 @@ async function downloadFile(
 				fsModule.unlinkSync(tmpPath);
 			}
 		} catch {
+			void 0;
 		}
 		throw new Error("用户取消了计算任务。");
 	}
@@ -319,6 +314,7 @@ async function downloadFile(
 		try {
 			fsModule.unlinkSync(targetPath);
 		} catch {
+			void 0;
 		}
 	}
 	fsModule.renameSync(tmpPath, targetPath);

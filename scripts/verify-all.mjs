@@ -222,6 +222,8 @@ export class WorkspaceLeaf {}
 export const Platform = { isDesktop: true, isDesktopApp: true, isMobile: false };
 export function normalizePath(p) { return String(p || "").replace(/\\\\/g, "/"); }
 export function requestUrl() { return Promise.reject(new Error("network disabled")); }
+export function arrayBufferToBase64(buf) { return Buffer.from(buf).toString("base64"); }
+export function base64ToArrayBuffer(b64) { const b = Buffer.from(b64, "base64"); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); }
 `;
 	const mockPath = path.join(tmpRoot, "obsidian-mock.mjs");
 	fs.writeFileSync(mockPath, mockCode, "utf8");

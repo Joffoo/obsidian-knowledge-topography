@@ -1,4 +1,4 @@
-import { Plugin, Notice, TFile } from "obsidian";
+import { Plugin, Notice, TFile, arrayBufferToBase64, base64ToArrayBuffer } from "obsidian";
 import { CachedEmbedding, DEFAULT_SETTINGS, KnowledgeMapSettings, MapData, MapStateV2, MapStateV2Cluster, MapStateV2NameEntry, PeakCluster, Point2D, SemanticSearchResultItem, VaultLinkItem } from "./types";
 import { KnowledgeMapSettingTab } from "./settings";
 import { KnowledgeMapView, KNOWLEDGE_MAP_VIEW_TYPE } from "./views/KnowledgeMapView";
@@ -25,21 +25,17 @@ function dequantizeUint16(q: number, min: number, max: number): number {
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
-	let binary = "";
-	for (let i = 0; i < bytes.length; i += 0x8000) {
-		const chunk = bytes.subarray(i, i + 0x8000);
-		binary += String.fromCharCode(...chunk);
-	}
-	return btoa(binary);
+	const buf =
+		bytes.byteOffset === 0 &&
+		bytes.byteLength === bytes.buffer.byteLength &&
+		bytes.buffer instanceof ArrayBuffer
+			? bytes.buffer
+			: bytes.slice().buffer;
+	return arrayBufferToBase64(buf);
 }
 
 function base64ToBytes(b64: string): Uint8Array {
-	const binary = atob(b64);
-	const bytes = new Uint8Array(binary.length);
-	for (let i = 0; i < binary.length; i++) {
-		bytes[i] = binary.charCodeAt(i);
-	}
-	return bytes;
+	return new Uint8Array(base64ToArrayBuffer(b64));
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -261,7 +257,7 @@ export function deserializeMapState(raw: unknown): MapData | null {
 		const metaView = new DataView(metaBytes.buffer, metaBytes.byteOffset, metaBytes.byteLength);
 		const ctimeView = new DataView(ctimeBytes.buffer, ctimeBytes.byteOffset, ctimeBytes.byteLength);
 
-		const points: Point2D[] = new Array(pointCount);
+		const points: Point2D[] = new Array<Point2D>(pointCount);
 		for (let i = 0; i < pointCount; i++) {
 			const folderId = metaView.getUint16(i * 4, true);
 			const clusterId = metaView.getUint16(i * 4 + 2, true);
@@ -397,7 +393,7 @@ export default class KnowledgeMapPlugin extends Plugin {
 	private mapStateLoaded = false;
 	private mapStateLoadPromise: Promise<void> | null = null;
 	private cacheLoadPromise: Promise<void> | null = null;
-	private releaseTimer: ReturnType<typeof setTimeout> | null = null;
+	private releaseTimer: number | null = null;
 	private spatialAbortController: AbortController | null = null;
 	private statusBarItem: HTMLElement | null = null;
 	private stateFilePath: string;
@@ -530,7 +526,7 @@ export default class KnowledgeMapPlugin extends Plugin {
 
 	cancelIdleRelease(): void {
 		if (this.releaseTimer !== null) {
-			clearTimeout(this.releaseTimer);
+			window.clearTimeout(this.releaseTimer);
 			this.releaseTimer = null;
 		}
 	}
@@ -539,7 +535,7 @@ export default class KnowledgeMapPlugin extends Plugin {
 		this.cancelIdleRelease();
 		if (this.isGenerating) return;
 		if (this.app.workspace.getLeavesOfType(KNOWLEDGE_MAP_VIEW_TYPE).length > 0) return;
-		this.releaseTimer = setTimeout(() => {
+		this.releaseTimer = window.setTimeout(() => {
 			this.releaseTimer = null;
 			this.releaseMemory();
 		}, KnowledgeMapPlugin.IDLE_RELEASE_MS);

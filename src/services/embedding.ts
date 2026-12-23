@@ -17,13 +17,22 @@ interface PathModule {
 	join(...segments: string[]): string;
 }
 
+interface ByteChunkLike {
+	toString(encoding?: string): string;
+}
+
+interface NodeErrnoLike {
+	code?: string;
+	message?: string;
+}
+
 interface ChildProcess {
 	stdin: {
 		write(data: string, cb?: (err?: Error | null) => void): boolean;
 	};
-	stdout: { on(event: string, cb: (chunk: Buffer) => void): void };
-	stderr: { on(event: string, cb: (chunk: Buffer) => void): void };
-	on(event: "error", cb: (err: NodeJS.ErrnoException) => void): void;
+	stdout: { on(event: string, cb: (chunk: ByteChunkLike) => void): void };
+	stderr: { on(event: string, cb: (chunk: ByteChunkLike) => void): void };
+	on(event: "error", cb: (err: NodeErrnoLike) => void): void;
 	on(event: "close", cb: (code: number) => void): void;
 	kill(): void;
 	removeAllListeners?(): void;
@@ -82,6 +91,13 @@ class DaemonCrashError extends Error {
 		super(message);
 		this.name = "DaemonCrashError";
 	}
+}
+
+function getProcessEnv(): Record<string, string | undefined> {
+	if (typeof window === "undefined") {
+		return {};
+	}
+	return (window as unknown as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {};
 }
 
 function getElectronModule<T>(name: string): T | null {
@@ -144,10 +160,12 @@ export class EmbeddingService {
 			try {
 				proc.removeAllListeners?.();
 			} catch {
+				void 0;
 			}
 			try {
 				proc.kill();
 			} catch {
+				void 0;
 			}
 		}
 
@@ -201,7 +219,7 @@ export class EmbeddingService {
 					const j = response.json as Record<string, unknown> | null;
 					if (j?.message) errDetail = `: ${String(j.message)}`;
 				} catch {
-					// JSON parse failed, use text
+					void 0;
 				}
 				if (!errDetail && response.text) errDetail = `: ${response.text.slice(0, 100)}`;
 				return { success: false, message: `HTTP ${response.status}${errDetail}` };
@@ -273,7 +291,7 @@ export class EmbeddingService {
 					const j = response.json as Record<string, unknown> | null;
 					if (j?.message) errDetail = `: ${String(j.message)}`;
 				} catch {
-					// JSON parse failed
+					void 0;
 				}
 				if (!errDetail && response.text) errDetail = `: ${response.text.slice(0, 100)}`;
 				throw new Error(`HTTP ${response.status}${errDetail}`);
@@ -332,11 +350,11 @@ export class EmbeddingService {
 			const finish = (): void => {
 				if (settled) return;
 				settled = true;
-				clearTimeout(timer);
+				window.clearTimeout(timer);
 				this.cancelWaiters.delete(finish);
 				resolve();
 			};
-			const timer = setTimeout(finish, ms);
+			const timer = window.setTimeout(finish, ms);
 			this.cancelWaiters.add(finish);
 		});
 	}
@@ -403,6 +421,7 @@ export class EmbeddingService {
 					const errJson = response.json as Record<string, unknown> | null;
 					if (errJson?.message) errorDetail = ` (${String(errJson.message)})`;
 				} catch {
+					void 0;
 				}
 				if (!errorDetail && response.text) {
 					errorDetail = ` (${response.text.slice(0, 120)})`;
@@ -466,10 +485,10 @@ export class EmbeddingService {
 			batches.push(notes.slice(i, i + batchSize));
 		}
 
-		const batchResults: Array<Array<{ path: string; vector: number[] }>> = new Array(batches.length);
+		const batchResults: Array<Array<{ path: string; vector: number[] }>> = new Array<Array<{ path: string; vector: number[] }>>(batches.length);
 		let nextBatchIndex = 0;
 		let completedNotes = 0;
-		let fatalError: Error | null = null;
+		const errorState: { fatal: Error | null } = { fatal: null };
 		const workerCount = Math.min(EmbeddingService.API_CONCURRENCY, batches.length);
 
 		if (onProgress) {
@@ -477,7 +496,7 @@ export class EmbeddingService {
 		}
 
 		const worker = async (): Promise<void> => {
-			while (!this.shouldCancel && !fatalError) {
+			while (!this.shouldCancel && !errorState.fatal) {
 				const batchIdx = nextBatchIndex++;
 				if (batchIdx >= batches.length) {
 					break;
@@ -485,7 +504,7 @@ export class EmbeddingService {
 				const batch = batches[batchIdx];
 				try {
 					const entries = await this.fetchApiBatchWithRetry(endpoint, headers, batch);
-					if (this.shouldCancel || fatalError) {
+					if (this.shouldCancel || errorState.fatal) {
 						return;
 					}
 					batchResults[batchIdx] = entries;
@@ -498,12 +517,12 @@ export class EmbeddingService {
 						);
 					}
 				} catch (err: unknown) {
-					if (!fatalError) {
+					if (!errorState.fatal) {
 						const msg = err instanceof Error ? err.message : String(err);
 						if (!this.shouldCancel) {
 							console.error("[Knowledge Map] API 嵌入失败:", err);
 						}
-						fatalError = new Error(
+						errorState.fatal = new Error(
 							msg === "用户取消了计算任务。" ? msg : `API 向量计算失败: ${msg}`
 						);
 					}
@@ -517,8 +536,8 @@ export class EmbeddingService {
 		if (this.shouldCancel) {
 			throw new Error("用户取消了计算任务。");
 		}
-		if (fatalError) {
-			throw fatalError;
+		if (errorState.fatal) {
+			throw errorState.fatal;
 		}
 
 		for (let b = 0; b < batchResults.length; b++) {
@@ -554,7 +573,7 @@ export class EmbeddingService {
 			{
 				cwd: pluginDir,
 				windowsHide: true,
-				env: { ...process.env, NODE_NO_WARNINGS: "1" },
+				env: { ...getProcessEnv(), NODE_NO_WARNINGS: "1" },
 			}
 		);
 
@@ -563,7 +582,7 @@ export class EmbeddingService {
 		this.daemonStdoutBuffer = "";
 		this.daemonStderrData = "";
 
-		child.stdout.on("data", (chunk: Buffer) => {
+		child.stdout.on("data", (chunk: ByteChunkLike) => {
 			if (this.daemonProcess !== child) return;
 			this.daemonStdoutBuffer += chunk.toString("utf8");
 			const lines = this.daemonStdoutBuffer.split("\n");
@@ -614,18 +633,18 @@ export class EmbeddingService {
 			}
 		});
 
-		child.stderr.on("data", (chunk: Buffer) => {
+		child.stderr.on("data", (chunk: ByteChunkLike) => {
 			if (this.daemonProcess !== child) return;
 			this.daemonStderrData += chunk.toString("utf8");
 		});
 
-		child.on("error", (err: NodeJS.ErrnoException) => {
+		child.on("error", (err: NodeErrnoLike) => {
 			if (this.daemonProcess !== child) return;
 			this.daemonProcess = null;
 			this.daemonPluginDir = "";
 			const message = err.code === "ENOENT"
 				? "系统未检测到 Node.js 运行时命令 (node)。请确认系统已安装 Node.js 或切换至 API 向量模式。"
-				: `本地子进程启动失败: ${err.message}`;
+				: `本地子进程启动失败: ${err.message ?? "unknown error"}`;
 			const pending = Array.from(this.pendingDaemonRequests.values());
 			this.pendingDaemonRequests.clear();
 			const wrapped = err.code === "ENOENT" ? new Error(message) : new DaemonCrashError(message);
@@ -659,6 +678,7 @@ export class EmbeddingService {
 				const parsedErr = JSON.parse(errDetail) as Record<string, unknown>;
 				if (parsedErr.message) errDetail = String(parsedErr.message);
 			} catch {
+				void 0;
 			}
 			const crashErr = new DaemonCrashError(
 				`本地模型推理失败 (退出码 ${code}): ${errDetail || "守护进程意外退出"}`

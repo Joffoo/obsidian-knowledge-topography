@@ -234,7 +234,7 @@ export class SpatialGrid<T extends SpatialPointLike> {
 			}
 		}
 
-		const out: Array<SpatialQueryResult<T>> = new Array(topIndices.length);
+		const out: Array<SpatialQueryResult<T>> = new Array<SpatialQueryResult<T>>(topIndices.length);
 		for (let i = 0; i < topIndices.length; i++) {
 			const idx = topIndices[i];
 			out[i] = {

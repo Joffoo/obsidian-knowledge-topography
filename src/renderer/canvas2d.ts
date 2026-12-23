@@ -1,3 +1,4 @@
+import { createDomEl } from "./dom";
 import { renderHillshadePixels } from "./hillshade";
 import { ContourSegments, extractContours } from "./marchingSquares";
 import { SpatialGrid } from "./spatialGrid";
@@ -220,10 +221,10 @@ export class Canvas2DRenderer {
 		}
 
 		this.container.innerHTML = "";
-		this.terrainCanvas = this.ownerDoc.createElement("canvas");
+		this.terrainCanvas = createDomEl(this.ownerDoc, "canvas");
 		this.terrainCanvas.className = "km-2d-layer km-2d-terrain-canvas";
 		this.terrainCanvas.setAttribute("aria-hidden", "true");
-		this.fgCanvas = this.ownerDoc.createElement("canvas");
+		this.fgCanvas = createDomEl(this.ownerDoc, "canvas");
 		this.fgCanvas.className = "km-2d-layer km-2d-fg-canvas";
 		this.container.appendChild(this.terrainCanvas);
 		this.container.appendChild(this.fgCanvas);
@@ -236,7 +237,7 @@ export class Canvas2DRenderer {
 		this.terrainCtx = tCtx;
 		this.fgCtx = fCtx;
 
-		this.offscreenCanvas = this.ownerDoc.createElement("canvas");
+		this.offscreenCanvas = createDomEl(this.ownerDoc, "canvas");
 		this.offscreenCanvas.width = HILLSHADE_SIZE;
 		this.offscreenCanvas.height = HILLSHADE_SIZE;
 		const oCtx = this.offscreenCanvas.getContext("2d");
@@ -490,7 +491,7 @@ export class Canvas2DRenderer {
 
 	private scheduleRender(): void {
 		if (this.rafId !== null || this.disposed) return;
-		this.rafId = requestAnimationFrame(() => {
+		this.rafId = window.requestAnimationFrame(() => {
 			this.rafId = null;
 			this.flushRender();
 		});
@@ -880,12 +881,12 @@ export class Canvas2DRenderer {
 			this.flushRender();
 			if (this.onViewChange) this.onViewChange();
 			if (rawT < 1) {
-				this.animRaf = requestAnimationFrame(step);
+				this.animRaf = window.requestAnimationFrame(step);
 			} else {
 				this.animRaf = null;
 			}
 		};
-		this.animRaf = requestAnimationFrame(step);
+		this.animRaf = window.requestAnimationFrame(step);
 	}
 
 	resetView(animate = true): void {

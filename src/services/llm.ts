@@ -261,7 +261,7 @@ function parseClusterNumberId(rawId: unknown): number | null {
 }
 
 function unwrapArrayFromParsed(parsed: unknown): unknown[] | null {
-	if (Array.isArray(parsed)) return parsed;
+	if (Array.isArray(parsed)) return parsed as unknown[];
 	if (parsed && typeof parsed === "object") {
 		const record = parsed as Record<string, unknown>;
 		for (const key of ["clusters", "domains", "items", "results", "data"]) {
@@ -379,7 +379,7 @@ function extractTagLeafLabel(rawTag: string): string {
 
 function extractTitleTokens(title: string): string[] {
 	const cleaned = title
-		.replace(/[《》【】()（）\[\]「」『』"'“”‘’]/g, " ")
+		.replace(/[《》【】()（）[\]「」『』"'“”‘’]/g, " ")
 		.replace(/[^\u4e00-\u9fa5a-zA-Z0-9_-]+/g, " ")
 		.trim();
 	if (!cleaned) return [];
@@ -654,7 +654,7 @@ export class LLMSynthesizer {
 
 	constructor(settings: KnowledgeMapSettings, options: LLMSynthesizerOptions = {}) {
 		this.settings = settings;
-		this.fetchFn = options.fetchFn ?? (typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : undefined);
+		this.fetchFn = options.fetchFn ?? (typeof window !== "undefined" && typeof window.fetch === "function" ? window.fetch.bind(window) : undefined);
 		this.requestUrlFn = options.requestUrlFn ?? requestUrl;
 		this.connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
 		this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
@@ -744,7 +744,7 @@ export class LLMSynthesizer {
 			message: this.formatProgressText("fallback-request", undefined, 0, 0, Date.now() - startMs, locale),
 		});
 
-		let timeoutId: ReturnType<typeof globalThis.setTimeout> | undefined;
+		let timeoutId: number | undefined;
 		let rejectCancel: ((err: Error) => void) | null = null;
 		let cancelled = false;
 
@@ -756,7 +756,7 @@ export class LLMSynthesizer {
 		};
 
 		const timeoutPromise = new Promise<never>((_, reject) => {
-			timeoutId = globalThis.setTimeout(() => {
+			timeoutId = window.setTimeout(() => {
 				const sec = Math.round(this.fallbackTimeoutMs / 1000);
 				reject(new LLMRequestError("total-timeout", this.formatTimeoutMessage("total-timeout", sec, locale)));
 			}, this.fallbackTimeoutMs);
@@ -815,7 +815,7 @@ export class LLMSynthesizer {
 			const msg = err instanceof Error ? err.message : String(err);
 			throw new LLMRequestError("network-error", msg);
 		} finally {
-			if (timeoutId !== undefined) globalThis.clearTimeout(timeoutId);
+			if (timeoutId !== undefined) window.clearTimeout(timeoutId);
 			this.activeRequest = null;
 		}
 	}
@@ -851,14 +851,14 @@ export class LLMSynthesizer {
 		let usedStreaming = false;
 		let isReasoningModel = false;
 
-		let connectTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
-		let idleTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
-		let totalTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
+		let connectTimer: number | undefined;
+		let idleTimer: number | undefined;
+		let totalTimer: number | undefined;
 		let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
 
 		const resetIdleTimer = () => {
-			if (idleTimer !== undefined) globalThis.clearTimeout(idleTimer);
-			idleTimer = globalThis.setTimeout(() => {
+			if (idleTimer !== undefined) window.clearTimeout(idleTimer);
+			idleTimer = window.setTimeout(() => {
 				if (abortReason === null) {
 					abortReason = "stream-idle-timeout";
 					abortController.abort();
@@ -901,14 +901,14 @@ export class LLMSynthesizer {
 			});
 		};
 
-		connectTimer = globalThis.setTimeout(() => {
+		connectTimer = window.setTimeout(() => {
 			if (abortReason === null) {
 				abortReason = "connect-timeout";
 				abortController.abort();
 			}
 		}, opts.connectTimeoutMs);
 
-		totalTimer = globalThis.setTimeout(() => {
+		totalTimer = window.setTimeout(() => {
 			if (abortReason === null) {
 				abortReason = "total-timeout";
 				abortController.abort();
@@ -929,7 +929,7 @@ export class LLMSynthesizer {
 
 			if (!res.ok) {
 				if (connectTimer !== undefined) {
-					globalThis.clearTimeout(connectTimer);
+					window.clearTimeout(connectTimer);
 					connectTimer = undefined;
 				}
 				const rawErr = await res.text().catch(() => "");
@@ -945,7 +945,7 @@ export class LLMSynthesizer {
 			// Handle providers that ignore stream:true and return regular JSON
 			if (!contentType.includes("text/event-stream") || !res.body) {
 				if (connectTimer !== undefined) {
-					globalThis.clearTimeout(connectTimer);
+					window.clearTimeout(connectTimer);
 					connectTimer = undefined;
 				}
 				resetIdleTimer();
@@ -1051,7 +1051,7 @@ export class LLMSynthesizer {
 					firstChunkReceived = true;
 					ttfbMs = Date.now() - startMs;
 					if (connectTimer !== undefined) {
-						globalThis.clearTimeout(connectTimer);
+						window.clearTimeout(connectTimer);
 						connectTimer = undefined;
 					}
 				}
@@ -1121,9 +1121,9 @@ export class LLMSynthesizer {
 			const msg = err instanceof Error ? err.message : String(err);
 			throw new LLMRequestError("network-error", msg);
 		} finally {
-			if (connectTimer !== undefined) globalThis.clearTimeout(connectTimer);
-			if (idleTimer !== undefined) globalThis.clearTimeout(idleTimer);
-			if (totalTimer !== undefined) globalThis.clearTimeout(totalTimer);
+			if (connectTimer !== undefined) window.clearTimeout(connectTimer);
+			if (idleTimer !== undefined) window.clearTimeout(idleTimer);
+			if (totalTimer !== undefined) window.clearTimeout(totalTimer);
 			if (reader) {
 				try {
 					await reader.cancel();

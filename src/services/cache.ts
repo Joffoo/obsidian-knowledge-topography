@@ -381,8 +381,9 @@ export class EmbeddingCacheManager {
 
 		let validCount = 0;
 		for (let i = 0; i < parsed.entries.length; i++) {
-			const row = parsed.entries[i];
-			if (!Array.isArray(row) || row.length < 4) continue;
+			const rawRow: unknown = parsed.entries[i];
+			if (!Array.isArray(rawRow) || rawRow.length < 4) continue;
+			const row: unknown[] = rawRow;
 			let path: string;
 			let title: string;
 			let folder: string;
@@ -490,7 +491,7 @@ export class EmbeddingCacheManager {
 		const binInt8 = new Int8Array(binBuffer);
 		const folders: string[] = [];
 		const folderIds = new Map<string, number>();
-		const indexEntries: CacheIndexEntry[] = new Array(validItems.length);
+		const indexEntries: CacheIndexEntry[] = new Array<CacheIndexEntry>(validItems.length);
 		const nextMetaMap = new Map<string, CacheEntryMeta>();
 
 		for (let i = 0; i < validItems.length; i++) {
@@ -657,7 +658,7 @@ export class EmbeddingCacheManager {
 			const newBinInt8 = new Int8Array(newBinBuffer);
 			const folders: string[] = [];
 			const folderIds = new Map<string, number>();
-			const indexEntries: CacheIndexEntry[] = new Array(keptMetas.length);
+			const indexEntries: CacheIndexEntry[] = new Array<CacheIndexEntry>(keptMetas.length);
 			const nextMetaMap = new Map<string, CacheEntryMeta>();
 
 			for (let outIdx = 0; outIdx < keptMetas.length; outIdx++) {

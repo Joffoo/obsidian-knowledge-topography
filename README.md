@@ -124,7 +124,7 @@
 
 #### 方式三：手动安装
 1. 前往最新的 [GitHub Releases](https://github.com/Joffoo/obsidian-knowledge-topography/releases) 页面。
-2. 在线 API 模式只需下载 `main.js`、`manifest.json` 与 `styles.css` 这 3 个文件；如需使用**本地离线 ONNX 模型**，请一并下载 `local_runner.js` 与 `local_tokenizer.js`（首次本地运行时会自动按需下载轻量 `ort-runtime/` 运行时）。
+2. 在线 API 模式及标准 Obsidian 社区插件 / Release 下载仅需 `main.js`、`manifest.json` 与 `styles.css` 这 3 个文件。如需启用**本地离线 ONNX** 模式，请另行从仓库根目录直接下载 [`local_runner.js`](https://raw.githubusercontent.com/Joffoo/obsidian-knowledge-topography/main/local_runner.js) 与 [`local_tokenizer.js`](https://raw.githubusercontent.com/Joffoo/obsidian-knowledge-topography/main/local_tokenizer.js)（首次启用本地离线模式时，插件会从 jsDelivr `https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/dist/` 按需下载官方 `onnxruntime-web` 运行时文件：`ort-wasm-simd-threaded.wasm`、`ort-wasm-simd-threaded.mjs`、`ort.node.min.js`）。
 3. 在你的笔记库中，进入 `<配置目录>/plugins/`（默认通常为 `.obsidian/plugins/`）并新建文件夹 `knowledge-topography`。
 4. 将下载的文件放入该文件夹中。
 5. 重新加载 Obsidian 并在设置中启用插件。
@@ -136,7 +136,7 @@
    - **界面语言**（Language）：选择 `自动跟随系统 (Auto)`、`简体中文` 或 `English`。
    - **测绘引擎**（Mapping Engine）：
      - 选择 `在线服务` 并填写服务地址（如 Ollama 或云端 API）与模型名称（如 `text-embedding-3-small` / `bge-m3`），轻点 **测试连接** 确保通畅。
-     - 或选择 `本地离线` 并指定包含 ONNX 模型的本地文件夹路径（首次运行自动按需下载轻量 `ort-runtime/` 运行时，配合 `local_runner.js` 与 `local_tokenizer.js` 使用常驻守护进程推理）。
+     - 或选择 `本地离线` 并指定包含 ONNX 模型的本地文件夹路径（需从仓库根目录放置 [`local_runner.js`](https://raw.githubusercontent.com/Joffoo/obsidian-knowledge-topography/main/local_runner.js) 与 [`local_tokenizer.js`](https://raw.githubusercontent.com/Joffoo/obsidian-knowledge-topography/main/local_tokenizer.js)；首次启用本地离线模式时，插件会从 jsDelivr `https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/dist/` 按需下载官方 `onnxruntime-web` 运行时：`ort-wasm-simd-threaded.wasm`、`ort-wasm-simd-threaded.mjs`、`ort.node.min.js`）。
    - **山峰命名**（Summit Naming）：（可选）配置对话大语言模型（如 `gpt-4o-mini`、`deepseek-chat` 或带思考链的推理模型）与 API Key（本地 `localhost` / `127.0.0.1` 可留空），点击 **测试连接** 确认首包探测通过。
    - **收录范围**（Included Scope）：按需配置要排除的文件夹与每篇笔记读取字数（推荐 600）。
    - **动态交互**（Dynamic Interaction）与**缓存数据**（Cached Data）：按需开启随选聚焦、时光演变滑块、自定义日期属性，选择向量缓存量化精度（默认 `Int8`，可选 `Float16`；旧版 `cache.json` 会自动无损迁移），或清理本地向量缓存。
@@ -249,7 +249,7 @@
 2. Add beta plugin: `Joffoo/obsidian-knowledge-topography`.
 
 #### Manual Installation
-1. Download `main.js`, `manifest.json`, and `styles.css` from the latest [GitHub Release](https://github.com/Joffoo/obsidian-knowledge-topography/releases) (sufficient for Online API mode). For **Local Offline ONNX** mode, also download `local_runner.js` and `local_tokenizer.js` (the lightweight `ort-runtime/` is fetched automatically on demand on first local run).
+1. Standard Obsidian Community Plugin and GitHub Release downloads include only `main.js`, `manifest.json`, and `styles.css` from the latest [GitHub Release](https://github.com/Joffoo/obsidian-knowledge-topography/releases) (all that Online API mode requires). If you enable **Local Offline ONNX** mode, download [`local_runner.js`](https://raw.githubusercontent.com/Joffoo/obsidian-knowledge-topography/main/local_runner.js) and [`local_tokenizer.js`](https://raw.githubusercontent.com/Joffoo/obsidian-knowledge-topography/main/local_tokenizer.js) directly from the repository root (the first time Local Offline mode is enabled, the plugin downloads the official `onnxruntime-web` runtime files—`ort-wasm-simd-threaded.wasm`, `ort-wasm-simd-threaded.mjs`, and `ort.node.min.js`—on demand from jsDelivr at `https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/dist/`).
 2. In your vault, navigate to `<config-dir>/plugins/` (usually `.obsidian/plugins/`) and create a folder named `knowledge-topography`.
 3. Place the downloaded files inside that folder.
 4. Reload Obsidian and enable the plugin in settings.
@@ -261,7 +261,7 @@
    - **Language**: Choose `Auto (System Default)`, `English`, or `简体中文`.
    - **Mapping Engine**:
      - Choose `Online Service` and enter your server URL (e.g. Ollama or cloud endpoint) and embedding model name (e.g., `text-embedding-3-small`), then click **Test Link**.
-     - Or choose `Local Offline` and specify the local directory containing your ONNX model (first local run automatically downloads the lightweight `ort-runtime/` runtime for `local_runner.js` + `local_tokenizer.js`).
+     - Or choose `Local Offline` and specify the local directory containing your ONNX model (requires [`local_runner.js`](https://raw.githubusercontent.com/Joffoo/obsidian-knowledge-topography/main/local_runner.js) and [`local_tokenizer.js`](https://raw.githubusercontent.com/Joffoo/obsidian-knowledge-topography/main/local_tokenizer.js) from the repository root; when Local Offline mode is enabled for the first time, the plugin downloads the official `onnxruntime-web` runtime files `ort-wasm-simd-threaded.wasm`, `ort-wasm-simd-threaded.mjs`, and `ort.node.min.js` on demand from jsDelivr at `https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/dist/`).
    - **Summit Naming**: (Optional) Configure a chat completion model (including reasoning/thinking models, `gpt-4o-mini`, `deepseek-chat`, or local `localhost` / `127.0.0.1` endpoints) to automatically generate summit domain names, then click **Test Link** to verify TTFB and model routing.
    - **Included Scope**: Customize folders to exclude and per-note sample length (recommended: 600).
    - **Dynamic Interaction** & **Cached Data**: Toggle focus-on-note, timeline slider, custom frontmatter date property, choose vector cache precision (`Int8` default or `Float16`; legacy `cache.json` migrates automatically), or clear cached embeddings.

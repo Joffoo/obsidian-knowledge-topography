@@ -534,7 +534,7 @@ export class SpatialComputer {
 		const elapsedMs = (typeof performance !== "undefined" ? performance.now() : Date.now()) - start;
 		validateCoords(coords, count);
 
-		const points2D: Point2D[] = new Array(count);
+		const points2D: Point2D[] = new Array<Point2D>(count);
 		for (let idx = 0; idx < count; idx++) {
 			const item = cachedList[idx];
 			points2D[idx] = {
@@ -655,7 +655,7 @@ export class SpatialComputer {
 					validateCoords(targetCoords, targets.length);
 				}
 
-				const points2D: Point2D[] = new Array(count);
+				const points2D: Point2D[] = new Array<Point2D>(count);
 				let targetCursor = 0;
 				for (let i = 0; i < count; i++) {
 					const item = cachedList[i];
@@ -753,7 +753,7 @@ export class SpatialComputer {
 
 		validateCoords(coords, count);
 
-		const points2D: Point2D[] = new Array(count);
+		const points2D: Point2D[] = new Array<Point2D>(count);
 		for (let idx = 0; idx < count; idx++) {
 			const item = cachedList[idx];
 			points2D[idx] = {

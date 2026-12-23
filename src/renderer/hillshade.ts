@@ -1,3 +1,4 @@
+import { createDomEl } from "./dom";
 import { ColorscaleStop, RendererTheme } from "./types";
 
 const LUT_ENTRIES = 256;
@@ -241,7 +242,7 @@ export function renderHillshadeDataUrl(
 ): string | null {
 	if (!grid || grid.length < 3 || !grid[0] || grid[0].length < 3) return null;
 	const size = 280;
-	const canvas = document.createElement("canvas");
+	const canvas = createDomEl(document, "canvas");
 	canvas.width = size;
 	canvas.height = size;
 	const ctx = canvas.getContext("2d");

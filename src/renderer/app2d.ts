@@ -1,5 +1,6 @@
 import { createMap3dController } from "./app3d";
 import { Canvas2DRenderer, IncrementalKdeGrid } from "./canvas2d";
+import { createDomEl } from "./dom";
 import { FocusArcInput, renderFocusArcsSvg, ScreenArcPoint } from "./focusArcs";
 import { SpatialGrid } from "./spatialGrid";
 import {
@@ -18,7 +19,7 @@ import {
 } from "./types";
 
 function byId<T extends Element = HTMLElement>(root: ParentNode, id: string): T | null {
-	return root.querySelector(`#${id}`) as T | null;
+	return root.querySelector<T>(`#${id}`);
 }
 
 function buildRuntimeSwatchGradient(theme: RendererTheme): string {
@@ -34,7 +35,12 @@ function normalizePath(p: string | undefined | null): string {
 }
 
 function isShadowRootNode(node: ParentNode): node is ShadowRoot {
-	return typeof ShadowRoot !== "undefined" && node instanceof ShadowRoot;
+	if (typeof ShadowRoot === "undefined") return false;
+	const candidate = node as ParentNode & { instanceOf?: (ctor: typeof ShadowRoot) => boolean };
+	if (typeof candidate.instanceOf === "function") {
+		return candidate.instanceOf(ShadowRoot);
+	}
+	return "host" in node && "mode" in node;
 }
 
 function appendQuadraticArc(
@@ -236,7 +242,7 @@ export function mountKnowledgeMap(
 	let canvas2d: Canvas2DRenderer | null = null;
 	let km3d: Km3dApi | null = null;
 	let isDisposed = false;
-	let playTimer: ReturnType<typeof setInterval> | null = null;
+	let playTimer: number | null = null;
 	let rafTimeSchedule: number | null = null;
 	const cleanupListeners: Array<() => void> = [];
 
@@ -425,39 +431,39 @@ export function mountKnowledgeMap(
 			inSet.forEach((p) => uniqueLinks.add(p));
 			const linkCount = uniqueLinks.size;
 			const simPct = typeof matchPct === "number" ? matchPct : findSearchMatchPercent(normPath);
-			const titleEl = ownerDoc.createElement("div");
+			const titleEl = createDomEl(ownerDoc, "div");
 			titleEl.className = "km-node-tt-title";
 			titleEl.textContent = pt.title || pt.path;
 
-			const metaEl = ownerDoc.createElement("div");
+			const metaEl = createDomEl(ownerDoc, "div");
 			metaEl.className = "km-node-tt-meta";
-			const dotEl = ownerDoc.createElement("span");
+			const dotEl = createDomEl(ownerDoc, "span");
 			dotEl.className = "km-node-tt-dot";
 			dotEl.style.backgroundColor = dotColor;
-			const folderEl = ownerDoc.createElement("span");
+			const folderEl = createDomEl(ownerDoc, "span");
 			folderEl.textContent = folderName;
 			metaEl.append(dotEl, folderEl);
 			if (domainLabel) {
-				const sepEl = ownerDoc.createElement("span");
+				const sepEl = createDomEl(ownerDoc, "span");
 				sepEl.textContent = "·";
-				const domainEl = ownerDoc.createElement("span");
+				const domainEl = createDomEl(ownerDoc, "span");
 				domainEl.textContent = domainLabel;
 				metaEl.append(sepEl, domainEl);
 			}
 			if (linkCount > 0) {
-				const linksEl = ownerDoc.createElement("span");
+				const linksEl = createDomEl(ownerDoc, "span");
 				linksEl.className = "km-node-tt-links";
 				linksEl.textContent = `${linkCount}${isZh ? " 双链" : " links"}`;
 				metaEl.appendChild(linksEl);
 			}
 			if (typeof simPct === "number") {
-				const matchEl = ownerDoc.createElement("span");
+				const matchEl = createDomEl(ownerDoc, "span");
 				matchEl.className = "km-node-tt-match";
 				matchEl.textContent = `${simPct}%${isZh ? " 匹配" : " match"}`;
 				metaEl.appendChild(matchEl);
 			}
 
-			const hintEl = ownerDoc.createElement("div");
+			const hintEl = createDomEl(ownerDoc, "div");
 			hintEl.className = "km-node-tt-hint";
 			hintEl.textContent = isZh ? "点击在 Obsidian 中打开" : "CLICK TO OPEN IN OBSIDIAN";
 			tip.replaceChildren(titleEl, metaEl, hintEl);
@@ -500,7 +506,7 @@ export function mountKnowledgeMap(
 			bar.innerHTML = "";
 			for (let i = 0; i < uniqueFolders.length; i++) {
 				const folderName = uniqueFolders[i];
-				const btn = ownerDoc.createElement("button");
+				const btn = createDomEl(ownerDoc, "button");
 				btn.type = "button";
 				btn.className = "folder-pill";
 				btn.setAttribute("data-folder", folderName);
@@ -508,21 +514,21 @@ export function mountKnowledgeMap(
 					"title",
 					isZh ? "单击切换显隐，双击单独聚焦" : "Click to toggle, double-click to isolate"
 				);
-				const dot = ownerDoc.createElement("span");
+				const dot = createDomEl(ownerDoc, "span");
 				dot.className = "folder-pill-dot";
-				const nameSpan = ownerDoc.createElement("span");
+				const nameSpan = createDomEl(ownerDoc, "span");
 				nameSpan.className = "folder-pill-name";
 				nameSpan.textContent = folderName;
-				const countSpan = ownerDoc.createElement("span");
+				const countSpan = createDomEl(ownerDoc, "span");
 				countSpan.className = "folder-pill-count";
 				countSpan.textContent = String(folderCountsMap[folderName] || 0);
 				btn.appendChild(dot);
 				btn.appendChild(nameSpan);
 				btn.appendChild(countSpan);
-				let clickTimer: ReturnType<typeof setTimeout> | null = null;
+				let clickTimer: number | null = null;
 				btn.addEventListener("click", () => {
-					if (clickTimer) clearTimeout(clickTimer);
-					clickTimer = setTimeout(() => {
+					if (clickTimer) window.clearTimeout(clickTimer);
+					clickTimer = window.setTimeout(() => {
 						clickTimer = null;
 						isolatedFolderName = null;
 						if (visibleFoldersSet.has(folderName)) {
@@ -540,7 +546,7 @@ export function mountKnowledgeMap(
 				btn.addEventListener("dblclick", (e) => {
 					e.preventDefault();
 					if (clickTimer) {
-						clearTimeout(clickTimer);
+						window.clearTimeout(clickTimer);
 						clickTimer = null;
 					}
 					if (isolatedFolderName === folderName && visibleFoldersSet.size === 1) {
@@ -609,18 +615,18 @@ export function mountKnowledgeMap(
 		label: string
 	): void {
 		const badgeType = theme.peak_badge_type || "stamp";
-		const markerSpan = ownerDoc.createElement("span");
+		const markerSpan = createDomEl(ownerDoc, "span");
 		markerSpan.className = "km-peak-marker";
-		const labelSpan = ownerDoc.createElement("span");
+		const labelSpan = createDomEl(ownerDoc, "span");
 		labelSpan.className = "km-peak-label";
 
 		if (badgeType === "star") {
 			markerSpan.textContent = `✦ ${marker}`;
 			labelSpan.textContent = label;
 		} else if (badgeType === "hud_dot") {
-			const dotSpan = ownerDoc.createElement("span");
+			const dotSpan = createDomEl(ownerDoc, "span");
 			dotSpan.className = "km-peak-dot";
-			const textSpan = ownerDoc.createElement("span");
+			const textSpan = createDomEl(ownerDoc, "span");
 			textSpan.textContent = marker;
 			markerSpan.append(dotSpan, textSpan);
 			labelSpan.textContent = label.toUpperCase();
@@ -656,7 +662,7 @@ export function mountKnowledgeMap(
 
 	function schedulePeakPositionUpdate(): void {
 		if (peakPositionRaf !== null) return;
-		peakPositionRaf = requestAnimationFrame(updatePeakPositionsNow);
+		peakPositionRaf = window.requestAnimationFrame(updatePeakPositionsNow);
 	}
 
 	function ensurePeakBadges(theme: RendererTheme): void {
@@ -668,7 +674,7 @@ export function mountKnowledgeMap(
 			layer.innerHTML = "";
 			peakBadgeNodes = [];
 			for (let i = 0; i < peaksData.length; i++) {
-				const btn = ownerDoc.createElement("button");
+				const btn = createDomEl(ownerDoc, "button");
 				btn.type = "button";
 				btn.className = "km-peak-badge";
 				btn.setAttribute("data-peak-idx", String(i));
@@ -1083,7 +1089,7 @@ export function mountKnowledgeMap(
 			if (neighborsEl) {
 				neighborsEl.innerHTML = "";
 				neighbors.forEach((n) => {
-					const item = ownerDoc.createElement("a");
+					const item = createDomEl(ownerDoc, "a");
 					item.className = "hud-neighbor-item";
 					const openUrl = `obsidian://open?vault=${encodeURIComponent(
 						vaultName
@@ -1091,11 +1097,11 @@ export function mountKnowledgeMap(
 					item.href = openUrl;
 					item.title = n.path;
 
-					const titleSpan = ownerDoc.createElement("span");
+					const titleSpan = createDomEl(ownerDoc, "span");
 					titleSpan.className = "hud-neighbor-title";
 					titleSpan.textContent = n.title;
 
-					const distSpan = ownerDoc.createElement("span");
+					const distSpan = createDomEl(ownerDoc, "span");
 					distSpan.className = "hud-neighbor-dist";
 					const simPct = Math.max(10, Math.round((1 - n.dist / 0.5) * 100));
 					distSpan.textContent = `~${simPct}%`;
@@ -1117,13 +1123,13 @@ export function mountKnowledgeMap(
 			if (wikilinksEl) {
 				wikilinksEl.innerHTML = "";
 				if (connectedList.length === 0) {
-					const emptyEl = ownerDoc.createElement("div");
+					const emptyEl = createDomEl(ownerDoc, "div");
 					emptyEl.className = "hud-empty-hint";
 					emptyEl.textContent = isZh ? "暂无双链引用 (孤岛笔记)" : "No wikilinks (Island note)";
 					wikilinksEl.appendChild(emptyEl);
 				} else {
 					connectedList.forEach((item) => {
-						const linkEl = ownerDoc.createElement("a");
+						const linkEl = createDomEl(ownerDoc, "a");
 						linkEl.className = "hud-link-item";
 						const openUrl = `obsidian://open?vault=${encodeURIComponent(
 							vaultName
@@ -1131,11 +1137,11 @@ export function mountKnowledgeMap(
 						linkEl.href = openUrl;
 						linkEl.title = item.path;
 
-						const titleSpan = ownerDoc.createElement("span");
+						const titleSpan = createDomEl(ownerDoc, "span");
 						titleSpan.className = "hud-link-title";
 						titleSpan.textContent = item.title;
 
-						const badgeSpan = ownerDoc.createElement("span");
+						const badgeSpan = createDomEl(ownerDoc, "span");
 						badgeSpan.className = `hud-link-badge hud-link-${item.type}`;
 						badgeSpan.textContent = item.label;
 
@@ -1166,7 +1172,7 @@ export function mountKnowledgeMap(
 		searchRankSelectedIndex = typeof selectedIdx === "number" ? selectedIdx : 0;
 		for (let i = 0; i < searchRankResults.length; i++) {
 			const r = searchRankResults[i];
-			const btn = ownerDoc.createElement("button");
+			const btn = createDomEl(ownerDoc, "button");
 			btn.type = "button";
 			btn.className = `km-search-rank-badge${i === searchRankSelectedIndex ? " is-selected" : ""}`;
 			btn.setAttribute("data-rank-idx", String(i));
@@ -1221,7 +1227,7 @@ export function mountKnowledgeMap(
 	function getStyleDropdownOptions(): HTMLButtonElement[] {
 		const menuEl = byId(root, "style-dropdown-menu");
 		if (!menuEl) return [];
-		return Array.prototype.slice.call(menuEl.querySelectorAll(".style-dropdown-option"));
+		return Array.from(menuEl.querySelectorAll<HTMLButtonElement>(".style-dropdown-option"));
 	}
 
 	function isStyleDropdownOpen(): boolean {
@@ -1338,11 +1344,6 @@ export function mountKnowledgeMap(
 			km3d.onThemeChange(theme);
 		}
 
-		try {
-			localStorage.setItem("obsidian_map_style", resolvedKey);
-		} catch {
-			void 0;
-		}
 		if (callbacks.onThemeChange) {
 			callbacks.onThemeChange(resolvedKey);
 		}
@@ -1407,28 +1408,28 @@ export function mountKnowledgeMap(
 		}
 
 		safeResults.forEach((item, index) => {
-			const itemEl = ownerDoc.createElement("div");
+			const itemEl = createDomEl(ownerDoc, "div");
 			itemEl.className = `search-result-item${index === 0 ? " selected" : ""}`;
 			const titleText = item.title || item.path;
 			const domainText = item.clusterDomain || "";
 			const folderText = item.folder || "/";
 			const simPct = typeof item.similarityPercent === "number" ? item.similarityPercent : 0;
-			const topEl = ownerDoc.createElement("div");
+			const topEl = createDomEl(ownerDoc, "div");
 			topEl.className = "search-item-top";
-			const titleEl = ownerDoc.createElement("span");
+			const titleEl = createDomEl(ownerDoc, "span");
 			titleEl.className = "search-item-title";
 			titleEl.title = titleText;
 			titleEl.textContent = titleText;
-			const badgeEl = ownerDoc.createElement("span");
+			const badgeEl = createDomEl(ownerDoc, "span");
 			badgeEl.className = "search-item-badge";
 			badgeEl.textContent = `${simPct}% ${isZh ? "匹配" : ""}`;
 			topEl.append(titleEl, badgeEl);
-			const bottomEl = ownerDoc.createElement("div");
+			const bottomEl = createDomEl(ownerDoc, "div");
 			bottomEl.className = "search-item-bottom";
-			const domainEl = ownerDoc.createElement("span");
+			const domainEl = createDomEl(ownerDoc, "span");
 			domainEl.className = "search-item-domain";
 			domainEl.textContent = `⛰️ ${domainText}`;
-			const folderEl = ownerDoc.createElement("span");
+			const folderEl = createDomEl(ownerDoc, "span");
 			folderEl.className = "search-item-folder";
 			folderEl.textContent = folderText;
 			bottomEl.append(domainEl, folderEl);
@@ -1738,22 +1739,7 @@ export function mountKnowledgeMap(
 			});
 		}
 
-		if (isStandaloneBody) {
-			let savedStyle: string | null = null;
-			try {
-				savedStyle = localStorage.getItem("obsidian_map_style");
-			} catch {
-				savedStyle = null;
-			}
-			if (savedStyle && themesData[savedStyle] && savedStyle !== initialStyle) {
-				if (selectEl) selectEl.value = savedStyle;
-				applyTheme(savedStyle);
-			} else {
-				syncStyleDropdownUi(initialStyle);
-			}
-		} else {
-			syncStyleDropdownUi(initialStyle);
-		}
+		syncStyleDropdownUi(initialStyle);
 
 		const hudEl = byId<HTMLElement>(root, "radar-hud");
 		const hudCloseBtn = byId<HTMLButtonElement>(root, "hud-close");
@@ -1950,7 +1936,7 @@ export function mountKnowledgeMap(
 			if (searchStatusBar && searchResultsPanel && searchResultsList) {
 				setPanelExpanded(true);
 				searchStatusBar.classList.remove("is-hidden");
-				const spinnerEl = ownerDoc.createElement("span");
+				const spinnerEl = createDomEl(ownerDoc, "span");
 				spinnerEl.className = "search-status-spinner";
 				spinnerEl.textContent = "🧭";
 				const statusText = ownerDoc.createTextNode(
@@ -1961,8 +1947,8 @@ export function mountKnowledgeMap(
 			}
 			if (callbacks.onSearchQuery) {
 				const maybeResult = callbacks.onSearchQuery(query);
-				if (maybeResult && typeof (maybeResult as Promise<SearchResultEntry[] | null>).then === "function") {
-					(maybeResult as Promise<SearchResultEntry[] | null>).then(
+				if (maybeResult && typeof maybeResult.then === "function") {
+					maybeResult.then(
 						(res) => {
 							if (!isDisposed) applySearchResults(res || []);
 						},
@@ -2140,7 +2126,7 @@ export function mountKnowledgeMap(
 
 			function scheduleTimeStep(val: number): void {
 				if (rafTimeSchedule !== null) cancelAnimationFrame(rafTimeSchedule);
-				rafTimeSchedule = requestAnimationFrame(() => {
+				rafTimeSchedule = window.requestAnimationFrame(() => {
 					rafTimeSchedule = null;
 					applyTimeStep(val);
 				});
@@ -2150,7 +2136,7 @@ export function mountKnowledgeMap(
 				isPlaying = false;
 				if (timePlayIcon) timePlayIcon.textContent = "▶";
 				if (playTimer !== null) {
-					clearInterval(playTimer);
+					window.clearInterval(playTimer);
 					playTimer = null;
 				}
 			}
@@ -2166,7 +2152,7 @@ export function mountKnowledgeMap(
 					applyTimeStep(curVal);
 				}
 				const stepSize = Math.max(1, Math.floor(totalNotes / 75));
-				playTimer = setInterval(() => {
+				playTimer = window.setInterval(() => {
 					curVal += stepSize;
 					if (curVal >= totalNotes) {
 						curVal = totalNotes;
@@ -2223,7 +2209,7 @@ export function mountKnowledgeMap(
 			rafTimeSchedule = null;
 		}
 		if (playTimer !== null) {
-			clearInterval(playTimer);
+			window.clearInterval(playTimer);
 			playTimer = null;
 		}
 		while (cleanupListeners.length > 0) {

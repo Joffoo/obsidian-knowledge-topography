@@ -47,7 +47,7 @@ export interface Map3dOptions {
 }
 
 function getById<T extends Element = HTMLElement>(root: ParentNode, id: string): T | null {
-	return root.querySelector(`#${id}`) as T | null;
+	return root.querySelector<T>(`#${id}`);
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -411,7 +411,7 @@ export function createMap3dController(options: Map3dOptions): Km3dApi {
 
 	function scheduleSettledPeakSync(): void {
 		if (settleRaf !== null) cancelAnimationFrame(settleRaf);
-		settleRaf = requestAnimationFrame(() => {
+		settleRaf = window.requestAnimationFrame(() => {
 			settleRaf = null;
 			invalidateNoteProjCache();
 			if (isActive) host.updatePeakPositionsNow();
@@ -444,7 +444,7 @@ export function createMap3dController(options: Map3dOptions): Km3dApi {
 			return;
 		}
 		if (peakSyncRaf === null) {
-			peakSyncRaf = requestAnimationFrame(() => {
+			peakSyncRaf = window.requestAnimationFrame(() => {
 				peakSyncRaf = null;
 				invalidateNoteProjCache();
 				if (isActive) host.updatePeakPositionsNow();
@@ -756,7 +756,7 @@ export function createMap3dController(options: Map3dOptions): Km3dApi {
 			camState.pointScale = lerp(start.pointScale, targetPointScale, e);
 			applyCameraImmediate(true);
 			if (rawT < 1) {
-				animRaf = requestAnimationFrame(step);
+				animRaf = window.requestAnimationFrame(step);
 			} else {
 				animRaf = null;
 				isTransitioning = false;
@@ -764,7 +764,7 @@ export function createMap3dController(options: Map3dOptions): Km3dApi {
 				if (onComplete) onComplete();
 			}
 		};
-		animRaf = requestAnimationFrame(step);
+		animRaf = window.requestAnimationFrame(step);
 	}
 
 	function onPlot3dPointerMove(e: PointerEvent): void {
@@ -1084,7 +1084,7 @@ export function createMap3dController(options: Map3dOptions): Km3dApi {
 		onRegisterPeakProjector(project3DPeakAnchors);
 		onRegisterPeakFocuser(focusPeak);
 
-		enterRaf = requestAnimationFrame(() => {
+		enterRaf = window.requestAnimationFrame(() => {
 			enterRaf = null;
 			if (!isActive || !plot3dEl || !plot2dEl) return;
 			plot3dEl.classList.add("is-active");

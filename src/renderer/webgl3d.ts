@@ -1,3 +1,4 @@
+import { createDomEl } from "./dom";
 import { buildColorscaleLut, parseCssColor } from "./hillshade";
 import { RendererTheme } from "./types";
 
@@ -325,7 +326,7 @@ export class WebGL3DRenderer {
 		this.xyRatio = xyRatio;
 
 		const ownerDoc = container.ownerDocument || document;
-		this.canvas = ownerDoc.createElement("canvas");
+		this.canvas = createDomEl(ownerDoc, "canvas");
 		this.canvas.className = "km-3d-canvas";
 		container.innerHTML = "";
 		container.appendChild(this.canvas);
@@ -343,12 +344,12 @@ export class WebGL3DRenderer {
 		let isWebGL2 = false;
 		let hasDerivatives = false;
 		if (gl2) {
-			gl = gl2 as unknown as WebGLRenderingContext;
+			gl = gl2;
 			isWebGL2 = true;
 			hasDerivatives = true;
 		} else {
 			gl =
-				(this.canvas.getContext("webgl", ctxOpts) as WebGLRenderingContext | null) ||
+				this.canvas.getContext("webgl", ctxOpts) ||
 				(this.canvas.getContext("experimental-webgl", ctxOpts) as WebGLRenderingContext | null);
 			if (gl) {
 				hasDerivatives = !!gl.getExtension("OES_standard_derivatives");

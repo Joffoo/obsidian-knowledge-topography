@@ -2,7 +2,7 @@ import { mountKnowledgeMap } from "./app2d";
 import { buildMapDomFragment, decodeBootstrapData, mountKnowledgeMapInShadow } from "./mount";
 import { CompactBootstrapData, RendererBootstrapData } from "./types";
 
-const g = globalThis as unknown as {
+const g = window as unknown as {
 	__KM_BOOTSTRAP__?: RendererBootstrapData | CompactBootstrapData;
 	__KM_MOUNT_IN_SHADOW__?: typeof mountKnowledgeMapInShadow;
 };

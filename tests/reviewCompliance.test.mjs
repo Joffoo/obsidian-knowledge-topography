@@ -84,6 +84,22 @@ test("all src files have no non-empty innerHTML or outerHTML assignments", () =>
 	assert.deepEqual(violations, [], `Unexpected innerHTML/outerHTML assignment:\n${violations.join("\n")}`);
 });
 
+function collectAstViolations(filePaths, inspectNode) {
+	const violations = [];
+	for (const filePath of filePaths) {
+		const { relPath, sourceFile } = parseSource(filePath);
+		const visit = (node, parent) => {
+			const match = inspectNode(node, parent, relPath, sourceFile);
+			if (match) {
+				violations.push(match);
+			}
+			ts.forEachChild(node, (child) => visit(child, node));
+		};
+		visit(sourceFile, undefined);
+	}
+	return violations;
+}
+
 test("all src files have no static style property assignments", () => {
 	const violations = [];
 	for (const filePath of collectTsFiles(srcDir)) {
@@ -104,4 +120,131 @@ test("all src files have no static style property assignments", () => {
 		visit(sourceFile);
 	}
 	assert.deepEqual(violations, [], `Unexpected static style assignment:\n${violations.join("\n")}`);
+});
+
+test("src has no atob or btoa calls", () => {
+	const violations = collectAstViolations(collectTsFiles(srcDir), (node, _parent, relPath, sourceFile) => {
+		if (
+			ts.isCallExpression(node) &&
+			ts.isIdentifier(node.expression) &&
+			(node.expression.text === "atob" || node.expression.text === "btoa")
+		) {
+			return `${formatLocation(relPath, sourceFile, node)} (${node.expression.text})`;
+		}
+		return null;
+	});
+	assert.deepEqual(violations, [], `Unexpected atob/btoa call:\n${violations.join("\n")}`);
+});
+
+test("src has no globalThis references", () => {
+	const violations = collectAstViolations(collectTsFiles(srcDir), (node, parent, relPath, sourceFile) => {
+		if (ts.isIdentifier(node) && node.text === "globalThis") {
+			if (parent && ts.isPropertyAccessExpression(parent) && parent.name === node) {
+				return null;
+			}
+			return formatLocation(relPath, sourceFile, node);
+		}
+		return null;
+	});
+	assert.deepEqual(violations, [], `Unexpected globalThis reference:\n${violations.join("\n")}`);
+});
+
+test("src has no localStorage references", () => {
+	const violations = collectAstViolations(collectTsFiles(srcDir), (node, _parent, relPath, sourceFile) => {
+		if (ts.isIdentifier(node) && node.text === "localStorage") {
+			return formatLocation(relPath, sourceFile, node);
+		}
+		return null;
+	});
+	assert.deepEqual(violations, [], `Unexpected localStorage reference:\n${violations.join("\n")}`);
+});
+
+test("src has no bare require calls", () => {
+	const violations = collectAstViolations(collectTsFiles(srcDir), (node, _parent, relPath, sourceFile) => {
+		if (
+			ts.isCallExpression(node) &&
+			ts.isIdentifier(node.expression) &&
+			node.expression.text === "require"
+		) {
+			return formatLocation(relPath, sourceFile, node);
+		}
+		return null;
+	});
+	assert.deepEqual(violations, [], `Unexpected bare require call:\n${violations.join("\n")}`);
+});
+
+test("src has no document/DOM .createElement calls", () => {
+	const violations = collectAstViolations(collectTsFiles(srcDir), (node, _parent, relPath, sourceFile) => {
+		if (
+			ts.isCallExpression(node) &&
+			ts.isPropertyAccessExpression(node.expression) &&
+			node.expression.name.text === "createElement"
+		) {
+			return formatLocation(relPath, sourceFile, node);
+		}
+		return null;
+	});
+	assert.deepEqual(violations, [], `Unexpected .createElement call:\n${violations.join("\n")}`);
+});
+
+test("src has no instanceof ShadowRoot checks", () => {
+	const violations = collectAstViolations(collectTsFiles(srcDir), (node, _parent, relPath, sourceFile) => {
+		if (
+			ts.isBinaryExpression(node) &&
+			node.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword &&
+			ts.isIdentifier(node.right) &&
+			node.right.text === "ShadowRoot"
+		) {
+			return formatLocation(relPath, sourceFile, node);
+		}
+		return null;
+	});
+	assert.deepEqual(violations, [], `Unexpected instanceof ShadowRoot check:\n${violations.join("\n")}`);
+});
+
+test("src has no bare timer or requestAnimationFrame calls", () => {
+	const bareTimerNames = new Set([
+		"setTimeout",
+		"clearTimeout",
+		"setInterval",
+		"clearInterval",
+		"requestAnimationFrame",
+	]);
+	const violations = collectAstViolations(collectTsFiles(srcDir), (node, _parent, relPath, sourceFile) => {
+		if (
+			ts.isCallExpression(node) &&
+			ts.isIdentifier(node.expression) &&
+			bareTimerNames.has(node.expression.text)
+		) {
+			return `${formatLocation(relPath, sourceFile, node)} (${node.expression.text})`;
+		}
+		return null;
+	});
+	assert.deepEqual(violations, [], `Unexpected bare timer/requestAnimationFrame call:\n${violations.join("\n")}`);
+});
+
+test("src/renderer/styles.css has no !important declarations", () => {
+	const cssPath = path.join(repoRoot, "src", "renderer", "styles.css");
+	const cssText = fs.readFileSync(cssPath, "utf8");
+	const stripped = cssText.replace(/\/\*[\s\S]*?\*\//g, (match) => match.replace(/[^\n]/g, " "));
+	const lines = stripped.split(/\r?\n/);
+	const violations = [];
+	for (let i = 0; i < lines.length; i += 1) {
+		if (/!important\b/i.test(lines[i])) {
+			violations.push(`src/renderer/styles.css:${i + 1}: ${lines[i].trim()}`);
+		}
+	}
+	assert.deepEqual(violations, [], `Unexpected !important declaration:\n${violations.join("\n")}`);
+});
+
+test("src/settings.ts implements getSettingDefinitions and avoids deprecated calls", () => {
+	const settingsPath = path.join(repoRoot, "src", "settings.ts");
+	const settingsText = fs.readFileSync(settingsPath, "utf8");
+	assert.ok(
+		settingsText.includes("getSettingDefinitions("),
+		"Expected src/settings.ts to implement getSettingDefinitions("
+	);
+	const forbidden = [".setDynamicTooltip(", ".setWarning(", "this.display("];
+	const found = forbidden.filter((token) => settingsText.includes(token));
+	assert.deepEqual(found, [], `Unexpected deprecated settings API usage:\n${found.join("\n")}`);
 });

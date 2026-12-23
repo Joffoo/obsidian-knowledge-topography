@@ -1,4 +1,5 @@
 import { mountKnowledgeMap } from "./app2d";
+import { createDomEl } from "./dom";
 import { parseCssColor } from "./hillshade";
 import {
 	CompactBootstrapData,
@@ -16,7 +17,7 @@ function createEl<K extends keyof HTMLElementTagNameMap>(
 	attrs?: Record<string, string>,
 	text?: string
 ): HTMLElementTagNameMap[K] {
-	const el = doc.createElement(tag);
+	const el = createDomEl(doc, tag);
 	if (attrs) {
 		for (const [k, v] of Object.entries(attrs)) {
 			el.setAttribute(k, v);
@@ -725,9 +726,9 @@ export function mountKnowledgeMapInShadow(
 
 	const ownerDoc = hostEl.ownerDocument;
 	const shadow = hostEl.shadowRoot || hostEl.attachShadow({ mode: "open" });
-	const baseStyleEl = ownerDoc.createElement("style");
+	const baseStyleEl = createDomEl(ownerDoc, "style");
 	baseStyleEl.textContent = `:host,:root{${varsCss}display:block;width:100%;height:100%;position:relative;overflow:hidden;}${rendererCss}`;
-	const customStyleEl = ownerDoc.createElement("style");
+	const customStyleEl = createDomEl(ownerDoc, "style");
 	customStyleEl.id = "theme-custom-style";
 	customStyleEl.textContent = normalizeThemeCustomCss(theme.html_custom_css);
 	const domFragment = buildMapDomFragment(ownerDoc, data);

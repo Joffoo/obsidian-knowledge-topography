@@ -1,3 +1,11 @@
+function isTokenizerJson(val: unknown): val is TokenizerJson {
+	if (typeof val !== "object" || val === null) {
+		return false;
+	}
+	const record = val as Record<string, unknown>;
+	return typeof record.model === "object" && record.model !== null && !Array.isArray(record.model);
+}
+
 export interface TokenizerAddedToken {
 	id: number;
 	content: string;
@@ -678,11 +686,11 @@ export class Tokenizer {
 	}
 
 	static fromJson(input: string | TokenizerJson): Tokenizer {
-		const parsed: TokenizerJson = typeof input === "string" ? JSON.parse(input) : input;
-		if (!parsed || typeof parsed !== "object" || !parsed.model) {
+		const raw: unknown = typeof input === "string" ? JSON.parse(input) : input;
+		if (!isTokenizerJson(raw)) {
 			throw new Error("Invalid tokenizer.json: missing model definition");
 		}
-		return new Tokenizer(parsed);
+		return new Tokenizer(raw);
 	}
 
 	getVocabSize(): number {
@@ -1174,7 +1182,7 @@ export class Tokenizer {
 
 	encodeBatch(texts: string[], options?: EncodeOptions): BatchEncoding {
 		const batchSize = texts.length;
-		const encoded: SingleEncoding[] = new Array(batchSize);
+		const encoded: SingleEncoding[] = new Array<SingleEncoding>(batchSize);
 		let seqLen = 0;
 
 		for (let i = 0; i < batchSize; i++) {

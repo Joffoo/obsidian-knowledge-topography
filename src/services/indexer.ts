@@ -16,7 +16,7 @@ export function resolveNoteTimestamp(app: App, file: TFile, yamlField?: string):
 	const field = yamlField?.trim();
 	if (field) {
 		const fileCache = app.metadataCache.getFileCache(file);
-		const rawVal = fileCache?.frontmatter?.[field];
+		const rawVal: unknown = fileCache?.frontmatter?.[field];
 		if (rawVal !== undefined && rawVal !== null) {
 			if (typeof rawVal === "number") {
 				const ms = rawVal < 10000000000 ? rawVal * 1000 : rawVal;
