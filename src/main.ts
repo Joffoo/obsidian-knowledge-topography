@@ -34,8 +34,66 @@ function bytesToBase64(bytes: Uint8Array): string {
 	return arrayBufferToBase64(buf);
 }
 
-function base64ToBytes(b64: string): Uint8Array {
-	return new Uint8Array(base64ToArrayBuffer(b64));
+const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
+const MAX_GRID_DIMENSION = 1024;
+
+function tryBase64ToBytes(b64: string): Uint8Array | null {
+	if (b64.length % 4 !== 0 || !BASE64_PATTERN.test(b64)) {
+		return null;
+	}
+	try {
+		return new Uint8Array(base64ToArrayBuffer(b64));
+	} catch {
+		return null;
+	}
+}
+
+function isValidGridDimension(value: unknown): value is number {
+	return (
+		typeof value === "number" &&
+		Number.isInteger(value) &&
+		value >= 1 &&
+		value <= MAX_GRID_DIMENSION
+	);
+}
+
+function parseGridBounds(value: unknown): [number, number] | null {
+	if (value === undefined) {
+		return [DEFAULT_GRID_BOUNDS[0], DEFAULT_GRID_BOUNDS[1]];
+	}
+	if (!Array.isArray(value) || value.length !== 2) {
+		return null;
+	}
+	const lo = Number(value[0]);
+	const hi = Number(value[1]);
+	if (!Number.isFinite(lo) || !Number.isFinite(hi) || hi <= lo) {
+		return null;
+	}
+	return [lo, hi];
+}
+
+function parsePointBounds(value: unknown): [number, number, number, number] | null {
+	if (value === undefined) {
+		return [0, 1, 0, 1];
+	}
+	if (!Array.isArray(value) || value.length !== 4) {
+		return null;
+	}
+	const pMinX = Number(value[0]);
+	const pMaxX = Number(value[1]);
+	const pMinY = Number(value[2]);
+	const pMaxY = Number(value[3]);
+	if (
+		!Number.isFinite(pMinX) ||
+		!Number.isFinite(pMaxX) ||
+		!Number.isFinite(pMinY) ||
+		!Number.isFinite(pMaxY) ||
+		pMaxX <= pMinX ||
+		pMaxY <= pMinY
+	) {
+		return null;
+	}
+	return [pMinX, pMaxX, pMinY, pMaxY];
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -216,21 +274,17 @@ export function deserializeMapState(raw: unknown): MapData | null {
 		const folders = Array.isArray(raw.folders) ? raw.folders.map((f) => String(f)) : [];
 		const names = Array.isArray(raw.names) ? (raw.names as MapStateV2NameEntry[]) : [];
 		const pointCount = names.length;
-		const gridWidth = typeof raw.gridWidth === "number" && raw.gridWidth > 0 ? raw.gridWidth : 160;
-		const gridHeight = typeof raw.gridHeight === "number" && raw.gridHeight > 0 ? raw.gridHeight : 160;
-		const gridBounds: [number, number] =
-			Array.isArray(raw.gridBounds) && raw.gridBounds.length === 2
-				? [Number(raw.gridBounds[0]), Number(raw.gridBounds[1])]
-				: [DEFAULT_GRID_BOUNDS[0], DEFAULT_GRID_BOUNDS[1]];
-		const [pMinX, pMaxX, pMinY, pMaxY] =
-			Array.isArray(raw.pointBounds) && raw.pointBounds.length === 4
-				? [
-						Number(raw.pointBounds[0]),
-						Number(raw.pointBounds[1]),
-						Number(raw.pointBounds[2]),
-						Number(raw.pointBounds[3]),
-					]
-				: [0, 1, 0, 1];
+		const gridWidth = raw.gridWidth === undefined ? 160 : raw.gridWidth;
+		const gridHeight = raw.gridHeight === undefined ? 160 : raw.gridHeight;
+		if (!isValidGridDimension(gridWidth) || !isValidGridDimension(gridHeight)) {
+			return null;
+		}
+		const gridBounds = parseGridBounds(raw.gridBounds);
+		const pointBounds = parsePointBounds(raw.pointBounds);
+		if (!gridBounds || !pointBounds) {
+			return null;
+		}
+		const [pMinX, pMaxX, pMinY, pMaxY] = pointBounds;
 		const baseCtime = typeof raw.baseCtime === "number" && Number.isFinite(raw.baseCtime) ? raw.baseCtime : 0;
 
 		if (
@@ -241,9 +295,12 @@ export function deserializeMapState(raw: unknown): MapData | null {
 			return null;
 		}
 
-		const coordsBytes = base64ToBytes(raw.coordsB64);
-		const metaBytes = base64ToBytes(raw.metaB64);
-		const ctimeBytes = base64ToBytes(raw.ctimeDeltasB64);
+		const coordsBytes = tryBase64ToBytes(raw.coordsB64);
+		const metaBytes = tryBase64ToBytes(raw.metaB64);
+		const ctimeBytes = tryBase64ToBytes(raw.ctimeDeltasB64);
+		if (!coordsBytes || !metaBytes || !ctimeBytes) {
+			return null;
+		}
 		const expectedBytes = pointCount * 4;
 		if (
 			coordsBytes.byteLength !== expectedBytes ||
@@ -341,13 +398,20 @@ export function deserializeMapState(raw: unknown): MapData | null {
 
 	if (!Array.isArray(raw.points)) return null;
 
-	const points = raw.points as Point2D[];
-	const gridWidth = typeof raw.gridWidth === "number" && raw.gridWidth > 0 ? raw.gridWidth : 160;
-	const gridHeight = typeof raw.gridHeight === "number" && raw.gridHeight > 0 ? raw.gridHeight : 160;
-	const gridBounds: [number, number] =
-		Array.isArray(raw.gridBounds) && raw.gridBounds.length === 2
-			? [Number(raw.gridBounds[0]), Number(raw.gridBounds[1])]
-			: [DEFAULT_GRID_BOUNDS[0], DEFAULT_GRID_BOUNDS[1]];
+	const rawGridWidth = raw.gridWidth === undefined ? 160 : raw.gridWidth;
+	const rawGridHeight = raw.gridHeight === undefined ? 160 : raw.gridHeight;
+	if (!isValidGridDimension(rawGridWidth) || !isValidGridDimension(rawGridHeight)) {
+		return null;
+	}
+	const gridWidth = rawGridWidth;
+	const gridHeight = rawGridHeight;
+	const gridBounds = parseGridBounds(raw.gridBounds);
+	if (!gridBounds) {
+		return null;
+	}
+	const points = (raw.points as Point2D[]).filter(
+		(pt) => isPlainObject(pt) && typeof pt.path === "string" && Number.isFinite(pt.x) && Number.isFinite(pt.y)
+	);
 	const clusters: PeakCluster[] = Array.isArray(raw.clusters)
 		? (raw.clusters as PeakCluster[]).map((c) => ({
 				...c,
@@ -965,6 +1029,7 @@ export default class KnowledgeMapPlugin extends Plugin {
 			const snippetByPath = new Map<string, string>();
 			const emptyPaths = new Set<string>();
 			const changedPaths = new Set<string>();
+			let skippedUnreadableCount = 0;
 
 			if (metasToCompute.length > 0) {
 				const notesToCompute = await this.indexer.readSnippetsForNotes(
@@ -976,6 +1041,7 @@ export default class KnowledgeMapPlugin extends Plugin {
 						}
 					}
 				);
+				skippedUnreadableCount += this.indexer.getLastReadErrors().length;
 				if (!this.isGenerating) return;
 
 				const nonEmptyPaths = new Set<string>();
@@ -1004,6 +1070,7 @@ export default class KnowledgeMapPlugin extends Plugin {
 							}
 						}
 					);
+					if (!this.isGenerating) return;
 
 					let batchDim: number | null = null;
 					const validComputed = new Map<string, number[]>();
@@ -1038,6 +1105,7 @@ export default class KnowledgeMapPlugin extends Plugin {
 									}
 								}
 							);
+							skippedUnreadableCount += this.indexer.getLastReadErrors().length;
 							if (!this.isGenerating) return;
 
 							const remainingNonEmpty = new Set<string>();
@@ -1062,6 +1130,7 @@ export default class KnowledgeMapPlugin extends Plugin {
 										}
 									}
 								);
+								if (!this.isGenerating) return;
 								for (const [path, vec] of remainingMap.entries()) {
 									if (!isValidEmbeddingVector(vec)) {
 										throw new Error(`模型返回了无效向量（${path}），请检查嵌入配置。`);
@@ -1124,6 +1193,11 @@ export default class KnowledgeMapPlugin extends Plugin {
 				includedCount = cachedForCompute.length;
 
 				if (includedCount < 3) {
+					if (skippedUnreadableCount > 0 || emptyPaths.size > 0) {
+						throw new Error(
+							`有效笔记不足（仅 ${includedCount} 篇有效，跳过 ${skippedUnreadableCount} 篇不可读笔记、${emptyPaths.size} 篇空白笔记），至少需要 3 篇。`
+						);
+					}
 					throw new Error("计算后有效向量不足，请检查嵌入配置。");
 				}
 				if (!this.isGenerating) return;
@@ -1181,17 +1255,19 @@ export default class KnowledgeMapPlugin extends Plugin {
 			// Generate standalone HTML and save state
 			await this.persistAndRenderMap(mapData, view);
 
+			const skippedSuffix =
+				skippedUnreadableCount > 0 ? i18n.notice_skipped_unreadable(skippedUnreadableCount) : "";
 			if (synthResult.source === "llm" || synthResult.failureCategory === "not-configured") {
-				new Notice(`✅ 知识地图生成成功！共收录 ${includedCount} 篇笔记。`);
+				new Notice(`✅ 知识地图生成成功！共收录 ${includedCount} 篇笔记。${skippedSuffix}`);
 			} else if (synthResult.source === "partial-fallback") {
 				const reason = synthResult.failureMessage || synthResult.failureCategory || "unknown";
 				new Notice(
-					i18n.notice_map_ok_llm_partial(includedCount, synthResult.fallbackCount, reason),
+					`${i18n.notice_map_ok_llm_partial(includedCount, synthResult.fallbackCount, reason)}${skippedSuffix}`,
 					9000
 				);
 			} else {
 				const reason = synthResult.failureMessage || synthResult.failureCategory || "unknown";
-				new Notice(i18n.notice_map_ok_llm_fallback(includedCount, reason), 10000);
+				new Notice(`${i18n.notice_map_ok_llm_fallback(includedCount, reason)}${skippedSuffix}`, 10000);
 			}
 		} catch (err: unknown) {
 			if (!this.isGenerating) return;

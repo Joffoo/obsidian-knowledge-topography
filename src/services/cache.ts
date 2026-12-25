@@ -322,7 +322,7 @@ export class EmbeddingCacheManager {
 		this.legacyCacheFilePath = `${dir}/cache.json`;
 	}
 
-	async load(): Promise<void> {
+	private resetInMemoryState(): void {
 		this.entries.clear();
 		this.pendingVectors.clear();
 		this.profileKey = null;
@@ -330,6 +330,10 @@ export class EmbeddingCacheManager {
 		this.precision = this.defaultPrecision;
 		this.binEntryCount = 0;
 		this.dirty = false;
+	}
+
+	async load(): Promise<void> {
+		this.resetInMemoryState();
 
 		try {
 			const adapter = this.app.vault.adapter;
@@ -340,6 +344,20 @@ export class EmbeddingCacheManager {
 				const content = await adapter.read(this.indexFilePath);
 				const parsed: unknown = JSON.parse(content);
 				this.applyParsedIndex(parsed);
+				if (this.entries.size > 0) {
+					if (this.dimension === null || this.dimension <= 0) {
+						console.warn("[Knowledge Map] Cache index missing valid dimension, resetting cache");
+						this.resetInMemoryState();
+						return;
+					}
+					const expectedBytes = this.binEntryCount * getRowByteLength(this.dimension, this.precision);
+					const binValid = await this.verifyFileSize(this.binFilePath, expectedBytes);
+					if (!binValid) {
+						console.warn("[Knowledge Map] Cache binary size mismatch, resetting cache");
+						this.resetInMemoryState();
+						return;
+					}
+				}
 				return;
 			}
 
@@ -348,13 +366,7 @@ export class EmbeddingCacheManager {
 			}
 		} catch (e) {
 			console.warn("[Knowledge Map] Failed to load cache, initializing empty cache", e);
-			this.entries.clear();
-			this.pendingVectors.clear();
-			this.profileKey = null;
-			this.dimension = null;
-			this.precision = this.defaultPrecision;
-			this.binEntryCount = 0;
-			this.dirty = false;
+			this.resetInMemoryState();
 		} finally {
 			this.loaded = true;
 		}
@@ -614,13 +626,19 @@ export class EmbeddingCacheManager {
 			let oldBinBytes: Uint8Array | null = null;
 			let oldBinInt8: Int8Array | null = null;
 
-			if (needsOldBin && (await adapter.exists(this.binFilePath))) {
-				const loaded = await adapter.readBinary(this.binFilePath);
-				if (loaded.byteLength === this.binEntryCount * oldRowBytes) {
-					oldBinBuffer = loaded;
-					oldBinView = new DataView(loaded);
-					oldBinBytes = new Uint8Array(loaded);
-					oldBinInt8 = new Int8Array(loaded);
+			if (needsOldBin) {
+				if (await adapter.exists(this.binFilePath)) {
+					const loaded = await adapter.readBinary(this.binFilePath);
+					if (loaded.byteLength === this.binEntryCount * oldRowBytes) {
+						oldBinBuffer = loaded;
+						oldBinView = new DataView(loaded);
+						oldBinBytes = new Uint8Array(loaded);
+						oldBinInt8 = new Int8Array(loaded);
+					} else {
+						console.warn("[Knowledge Map] Existing cache binary size mismatch during save; dropping unbacked entries");
+					}
+				} else {
+					console.warn("[Knowledge Map] Existing cache binary missing during save; dropping unbacked entries");
 				}
 			}
 

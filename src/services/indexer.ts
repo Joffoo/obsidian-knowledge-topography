@@ -29,12 +29,20 @@ export function resolveNoteTimestamp(app: App, file: TFile, yamlField?: string):
 		}
 	}
 
-	return file.stat.ctime > 0 ? file.stat.ctime : (file.stat.mtime || Date.now());
+	const statCtime = file.stat?.ctime ?? 0;
+	const statMtime = file.stat?.mtime ?? 0;
+	return statCtime > 0 ? statCtime : (statMtime || Date.now());
+}
+
+export interface NoteReadError {
+	path: string;
+	reason: string;
 }
 
 export class VaultIndexer {
 	private app: App;
 	private settings: KnowledgeMapSettings;
+	private lastReadErrors: NoteReadError[] = [];
 
 	constructor(app: App, settings: KnowledgeMapSettings) {
 		this.app = app;
@@ -43,6 +51,10 @@ export class VaultIndexer {
 
 	updateSettings(settings: KnowledgeMapSettings): void {
 		this.settings = settings;
+	}
+
+	getLastReadErrors(): ReadonlyArray<NoteReadError> {
+		return this.lastReadErrors;
 	}
 
 	scanMetadata(
@@ -73,9 +85,9 @@ export class VaultIndexer {
 				path: file.path,
 				title: file.basename,
 				folder: folderName,
-				mtime: file.stat.mtime,
+				mtime: file.stat?.mtime ?? 0,
 				ctime,
-				size: file.stat.size,
+				size: file.stat?.size ?? 0,
 				tags,
 			});
 		}
@@ -95,10 +107,12 @@ export class VaultIndexer {
 
 	async readSnippetsForNotes(
 		notes: NoteMetadata[],
-		onProgress?: (current: number, total: number, message: string) => void
+		onProgress?: (current: number, total: number, message: string) => void,
+		onFileError?: (path: string, err: unknown) => void
 	): Promise<NoteItem[]> {
 		const result: NoteItem[] = [];
 		const total = notes.length;
+		this.lastReadErrors = [];
 
 		for (let i = 0; i < total; i++) {
 			const meta = notes[i];
@@ -107,7 +121,17 @@ export class VaultIndexer {
 				onProgress(i + 1, total, `正在读取与清洗笔记 (${i + 1}/${total}): ${meta.title}`);
 			}
 
-			const snippet = await this.extractSnippetForFile(meta.file);
+			let snippet = "";
+			try {
+				snippet = await this.extractSnippetForFile(meta.file);
+			} catch (err: unknown) {
+				const reason = err instanceof Error ? err.message : String(err);
+				this.lastReadErrors.push({ path: meta.path, reason });
+				onFileError?.(meta.path, err);
+				console.warn("[Knowledge Map] 跳过不可读笔记:", meta.path, err);
+				continue;
+			}
+
 			if (snippet.trim().length === 0) {
 				continue;
 			}
@@ -139,7 +163,12 @@ export class VaultIndexer {
 	}
 
 	async extractNoteMetadata(file: TFile): Promise<{ tags: string[]; snippet: string }> {
-		const snippet = await this.extractSnippetForFile(file);
+		let snippet = "";
+		try {
+			snippet = await this.extractSnippetForFile(file);
+		} catch (err: unknown) {
+			console.warn("[Knowledge Map] 读取代表笔记摘要失败，已降级为空摘要:", file.path, err);
+		}
 		const tags = this.extractTagsFromCache(file);
 		return { tags, snippet };
 	}
@@ -168,12 +197,12 @@ export class VaultIndexer {
 	private parseExcludedFolders(): string[] {
 		return this.settings.excludedFolders
 			.split(/[,，\n\r]+/)
-			.map((s) => s.trim().replace(/^\/+|\/+$/g, ""))
+			.map((s) => s.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, ""))
 			.filter((s) => s.length > 0);
 	}
 
 	private isExcluded(path: string, excludedList: string[]): boolean {
-		const cleanPath = path.replace(/^\/+/, "");
+		const cleanPath = path.replace(/\\/g, "/").replace(/^\/+/, "");
 		for (const ex of excludedList) {
 			if (!ex) continue;
 			if (cleanPath === ex || cleanPath.startsWith(ex + "/") || cleanPath.includes("/" + ex + "/")) {

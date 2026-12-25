@@ -1107,13 +1107,17 @@ export function projectIncremental(
 		let weightSum = 0;
 		let x = 0;
 		let y = 0;
-		for (let m = 0; m < k; m++) {
-			const w = Math.exp((topSim[m] - maxSim) * 12);
-			weights[m] = w;
-			weightSum += w;
-			const aIdx = topIdx[m];
-			x += w * existingCoords[aIdx * 2];
-			y += w * existingCoords[aIdx * 2 + 1];
+		if (Number.isFinite(maxSim)) {
+			for (let m = 0; m < k; m++) {
+				const w = Number.isFinite(topSim[m]) ? Math.exp((topSim[m] - maxSim) * 12) : 0;
+				weights[m] = w;
+				weightSum += w;
+				const aIdx = topIdx[m];
+				x += w * existingCoords[aIdx * 2];
+				y += w * existingCoords[aIdx * 2 + 1];
+			}
+		} else {
+			weights.fill(0);
 		}
 
 		if (weightSum > 0) {

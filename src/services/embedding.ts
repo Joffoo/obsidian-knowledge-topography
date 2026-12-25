@@ -1,7 +1,31 @@
-import { App, requestUrl } from "obsidian";
+import { App, RequestUrlParam, RequestUrlResponse, requestUrl } from "obsidian";
 import { t } from "../i18n";
 import { KnowledgeMapSettings, NoteItem } from "../types";
 import { ensureLocalRuntime } from "./localRuntime";
+
+export interface EmbeddingServiceOptions {
+	requestUrlFn?: typeof requestUrl;
+	requestTimeoutMs?: number;
+	backoffBaseMs?: number;
+}
+
+class ApiHttpError extends Error {
+	readonly status: number;
+
+	constructor(status: number, detail: string) {
+		super(`HTTP ${status}${detail}`);
+		this.name = "ApiHttpError";
+		this.status = status;
+	}
+}
+
+function isFiniteVector(value: unknown): value is number[] {
+	return (
+		Array.isArray(value) &&
+		value.length > 0 &&
+		value.every((v) => typeof v === "number" && Number.isFinite(v))
+	);
+}
 
 export interface EmbeddingProgressCallback {
 	(current: number, total: number, message: string): void;
@@ -115,9 +139,14 @@ export class EmbeddingService {
 	private static readonly API_CONCURRENCY = 3;
 	private static readonly API_MAX_RETRIES = 3;
 	private static readonly API_BACKOFF_BASE_MS = 500;
+	private static readonly DEFAULT_REQUEST_TIMEOUT_MS = 60000;
+	private static readonly MAX_STDERR_CHARS = 16384;
 	private static readonly DAEMON_IDLE_MS = 60000;
 	private app: App;
 	private settings: KnowledgeMapSettings;
+	private readonly requestUrlFn: typeof requestUrl;
+	private readonly requestTimeoutMs: number;
+	private readonly backoffBaseMs: number;
 	private shouldCancel = false;
 	private daemonProcess: ChildProcess | null = null;
 	private daemonPluginDir = "";
@@ -127,9 +156,12 @@ export class EmbeddingService {
 	private pendingDaemonRequests: Map<number, PendingDaemonRequest> = new Map();
 	private cancelWaiters: Set<() => void> = new Set();
 
-	constructor(app: App, settings: KnowledgeMapSettings) {
+	constructor(app: App, settings: KnowledgeMapSettings, options: EmbeddingServiceOptions = {}) {
 		this.app = app;
 		this.settings = settings;
+		this.requestUrlFn = options.requestUrlFn ?? requestUrl;
+		this.requestTimeoutMs = options.requestTimeoutMs ?? EmbeddingService.DEFAULT_REQUEST_TIMEOUT_MS;
+		this.backoffBaseMs = options.backoffBaseMs ?? EmbeddingService.API_BACKOFF_BASE_MS;
 	}
 
 	updateSettings(settings: KnowledgeMapSettings): void {
@@ -177,6 +209,77 @@ export class EmbeddingService {
 		}
 	}
 
+	private async executeRequestUrlWithTimeout(
+		params: RequestUrlParam,
+		timeoutMs: number,
+		allowCancel: boolean
+	): Promise<RequestUrlResponse> {
+		if (allowCancel && this.shouldCancel) {
+			throw new Error("用户取消了计算任务。");
+		}
+		let timer: number | null = null;
+		let cancelWake: (() => void) | null = null;
+		const racers: Array<Promise<RequestUrlResponse>> = [this.requestUrlFn(params)];
+
+		if (timeoutMs > 0) {
+			racers.push(
+				new Promise<RequestUrlResponse>((_resolve, reject) => {
+					const sec = Math.max(1, Math.ceil(timeoutMs / 1000));
+					timer = window.setTimeout(() => {
+						reject(new Error(`请求超时 (${sec}s)`));
+					}, timeoutMs);
+				})
+			);
+		}
+
+		if (allowCancel) {
+			racers.push(
+				new Promise<RequestUrlResponse>((_resolve, reject) => {
+					cancelWake = () => reject(new Error("用户取消了计算任务。"));
+					this.cancelWaiters.add(cancelWake);
+				})
+			);
+		}
+
+		try {
+			return await Promise.race(racers);
+		} finally {
+			if (timer !== null) {
+				window.clearTimeout(timer);
+			}
+			if (cancelWake !== null) {
+				this.cancelWaiters.delete(cancelWake);
+			}
+		}
+	}
+
+	private readResponseJson(response: RequestUrlResponse): Record<string, unknown> | null {
+		try {
+			const parsed = response.json as unknown;
+			if (parsed && typeof parsed === "object") {
+				return parsed as Record<string, unknown>;
+			}
+		} catch {
+			return null;
+		}
+		return null;
+	}
+
+	private formatHttpErrorDetail(response: RequestUrlResponse): string {
+		const errJson = this.readResponseJson(response);
+		if (errJson?.message) {
+			return ` (${String(errJson.message)})`;
+		}
+		if (errJson?.error && typeof errJson.error === "object") {
+			const nested = (errJson.error as Record<string, unknown>).message;
+			if (nested) return ` (${String(nested)})`;
+		}
+		if (response.text) {
+			return ` (${response.text.slice(0, 120)})`;
+		}
+		return "";
+	}
+
 	async testConnection(): Promise<{ success: boolean; message: string; dim?: number }> {
 		if (this.settings.embeddingMode === "local-path") {
 			const fsModule = getElectronModule<FsModule>("fs");
@@ -202,31 +305,28 @@ export class EmbeddingService {
 				headers["Authorization"] = `Bearer ${this.settings.apiKey}`;
 			}
 
-			const response = await requestUrl({
-				url: endpoint,
-				method: "POST",
-				headers: headers,
-				body: JSON.stringify({
-					input: ["Ping test"],
-					model: this.settings.embeddingModelName,
-				}),
-				throw: false,
-			});
+			const response = await this.executeRequestUrlWithTimeout(
+				{
+					url: endpoint,
+					method: "POST",
+					headers: headers,
+					body: JSON.stringify({
+						input: ["Ping test"],
+						model: this.settings.embeddingModelName,
+					}),
+					throw: false,
+				},
+				Math.min(this.requestTimeoutMs, 20000),
+				false
+			);
 
 			if (response.status !== 200) {
-				let errDetail = "";
-				try {
-					const j = response.json as Record<string, unknown> | null;
-					if (j?.message) errDetail = `: ${String(j.message)}`;
-				} catch {
-					void 0;
-				}
-				if (!errDetail && response.text) errDetail = `: ${response.text.slice(0, 100)}`;
+				const errDetail = this.formatHttpErrorDetail(response);
 				return { success: false, message: `HTTP ${response.status}${errDetail}` };
 			}
 
-			const data = response.json as { data?: { embedding?: number[] }[] } | null;
-			if (!data?.data || !Array.isArray(data.data) || !data.data[0]?.embedding) {
+			const data = this.readResponseJson(response) as { data?: { embedding?: unknown }[] } | null;
+			if (!data?.data || !Array.isArray(data.data) || !isFiniteVector(data.data[0]?.embedding)) {
 				return { success: false, message: `返回格式异常: ${JSON.stringify(data).slice(0, 150)}` };
 			}
 
@@ -274,35 +374,57 @@ export class EmbeddingService {
 				headers["Authorization"] = `Bearer ${this.settings.apiKey}`;
 			}
 
-			const response = await requestUrl({
-				url: endpoint,
-				method: "POST",
-				headers: headers,
-				body: JSON.stringify({
-					input: [trimmed],
-					model: this.settings.embeddingModelName,
-				}),
-				throw: false,
-			});
-
-			if (response.status !== 200) {
-				let errDetail = "";
+			const maxRetries = 2;
+			for (let attempt = 0; attempt <= maxRetries; attempt++) {
+				let retryDelayMs: number | null = null;
 				try {
-					const j = response.json as Record<string, unknown> | null;
-					if (j?.message) errDetail = `: ${String(j.message)}`;
-				} catch {
-					void 0;
+					const response = await this.executeRequestUrlWithTimeout(
+						{
+							url: endpoint,
+							method: "POST",
+							headers: headers,
+							body: JSON.stringify({
+								input: [trimmed],
+								model: this.settings.embeddingModelName,
+							}),
+							throw: false,
+						},
+						Math.min(this.requestTimeoutMs, 20000),
+						false
+					);
+
+					if (response.status === 200) {
+						const data = this.readResponseJson(response) as { data?: { embedding?: unknown }[] } | null;
+						if (!data?.data || !Array.isArray(data.data) || !isFiniteVector(data.data[0]?.embedding)) {
+							throw new Error("API 返回向量格式异常。");
+						}
+						return data.data[0].embedding;
+					}
+
+					const httpError = new ApiHttpError(response.status, this.formatHttpErrorDetail(response));
+					const retryableStatus = response.status === 429 || response.status >= 500;
+					if (!retryableStatus || attempt >= maxRetries) {
+						throw httpError;
+					}
+					const retryAfterMs = this.parseRetryAfterMs(response.headers);
+					retryDelayMs = retryAfterMs !== null ? retryAfterMs : this.backoffBaseMs * Math.pow(2, attempt);
+				} catch (err: unknown) {
+					const errorObj = err instanceof Error ? err : new Error(String(err));
+					const isNonRetryableHttp =
+						errorObj instanceof ApiHttpError &&
+						errorObj.status !== 429 &&
+						errorObj.status < 500;
+					const isFormatError = errorObj.message.startsWith("API 返回向量格式异常");
+					if (isNonRetryableHttp || isFormatError || attempt >= maxRetries) {
+						throw errorObj;
+					}
+					if (retryDelayMs === null) {
+						retryDelayMs = this.backoffBaseMs * Math.pow(2, attempt);
+					}
 				}
-				if (!errDetail && response.text) errDetail = `: ${response.text.slice(0, 100)}`;
-				throw new Error(`HTTP ${response.status}${errDetail}`);
+				await this.waitWithCancel(retryDelayMs ?? this.backoffBaseMs * Math.pow(2, attempt));
 			}
-
-			const data = response.json as { data?: { embedding?: number[] }[] } | null;
-			if (!data?.data || !Array.isArray(data.data) || !data.data[0]?.embedding) {
-				throw new Error("API 返回向量格式异常。");
-			}
-
-			return data.data[0].embedding;
+			throw new Error("请求重试次数已耗尽。");
 		} else {
 			if (this.pendingDaemonRequests.size === 0) {
 				this.shouldCancel = false;
@@ -379,20 +501,24 @@ export class EmbeddingService {
 			let retryDelayMs: number | null = null;
 
 			try {
-				const response = await requestUrl({
-					url: endpoint,
-					method: "POST",
-					headers,
-					body,
-					throw: false,
-				});
+				const response = await this.executeRequestUrlWithTimeout(
+					{
+						url: endpoint,
+						method: "POST",
+						headers,
+						body,
+						throw: false,
+					},
+					this.requestTimeoutMs,
+					true
+				);
 
 				if (this.shouldCancel) {
 					throw new Error("用户取消了计算任务。");
 				}
 
 				if (response.status === 200) {
-					const data = response.json as { data?: Array<{ index?: number; embedding?: number[] }> } | null;
+					const data = this.readResponseJson(response) as { data?: Array<{ index?: number; embedding?: unknown }> } | null;
 					if (!data?.data || !Array.isArray(data.data)) {
 						throw new Error(`API 返回格式异常: ${JSON.stringify(data).slice(0, 200)}`);
 					}
@@ -401,33 +527,22 @@ export class EmbeddingService {
 					let hasIndices = true;
 					for (let j = 0; j < data.data.length; j++) {
 						const itemData = data.data[j];
-						if (typeof itemData?.index === "number" && itemData.embedding) {
+						if (typeof itemData?.index === "number" && isFiniteVector(itemData.embedding)) {
 							indexed.set(itemData.index, itemData.embedding);
 						} else {
 							hasIndices = false;
 						}
 					}
 					for (let j = 0; j < batch.length; j++) {
-						const embedding = hasIndices ? indexed.get(j) : data.data[j]?.embedding;
-						if (embedding) {
-							entries.push({ path: batch[j].path, vector: embedding });
+						const rawEmbedding = hasIndices ? indexed.get(j) : data.data[j]?.embedding;
+						if (isFiniteVector(rawEmbedding)) {
+							entries.push({ path: batch[j].path, vector: rawEmbedding });
 						}
 					}
 					return entries;
 				}
 
-				let errorDetail = "";
-				try {
-					const errJson = response.json as Record<string, unknown> | null;
-					if (errJson?.message) errorDetail = ` (${String(errJson.message)})`;
-				} catch {
-					void 0;
-				}
-				if (!errorDetail && response.text) {
-					errorDetail = ` (${response.text.slice(0, 120)})`;
-				}
-				const httpError = new Error(`HTTP ${response.status}${errorDetail}`);
-
+				const httpError = new ApiHttpError(response.status, this.formatHttpErrorDetail(response));
 				const retryableStatus = response.status === 429 || response.status >= 500;
 				if (!retryableStatus || attempt >= maxRetries) {
 					throw httpError;
@@ -436,32 +551,71 @@ export class EmbeddingService {
 				const retryAfterMs = this.parseRetryAfterMs(response.headers);
 				retryDelayMs = retryAfterMs !== null
 					? retryAfterMs
-					: EmbeddingService.API_BACKOFF_BASE_MS * Math.pow(2, attempt);
+					: this.backoffBaseMs * Math.pow(2, attempt);
 			} catch (err: unknown) {
 				if (this.shouldCancel) {
 					throw new Error("用户取消了计算任务。");
 				}
 				const errorObj = err instanceof Error ? err : new Error(String(err));
 				const isNonRetryableHttp =
-					errorObj.message.startsWith("HTTP ") &&
-					!errorObj.message.startsWith("HTTP 429") &&
-					!/^HTTP 5\d\d/.test(errorObj.message);
+					errorObj instanceof ApiHttpError &&
+					errorObj.status !== 429 &&
+					errorObj.status < 500;
 				const isFormatError = errorObj.message.startsWith("API 返回格式异常");
 				if (isNonRetryableHttp || isFormatError || attempt >= maxRetries) {
 					throw errorObj;
 				}
 				if (retryDelayMs === null) {
-					retryDelayMs = EmbeddingService.API_BACKOFF_BASE_MS * Math.pow(2, attempt);
+					retryDelayMs = this.backoffBaseMs * Math.pow(2, attempt);
 				}
 			}
 
-			await this.waitWithCancel(retryDelayMs ?? EmbeddingService.API_BACKOFF_BASE_MS * Math.pow(2, attempt));
+			await this.waitWithCancel(retryDelayMs ?? this.backoffBaseMs * Math.pow(2, attempt));
 			if (this.shouldCancel) {
 				throw new Error("用户取消了计算任务。");
 			}
 		}
 
 		throw new Error("请求重试次数已耗尽。");
+	}
+
+	private async computeApiBatchAdaptive(
+		endpoint: string,
+		headers: Record<string, string>,
+		batch: NoteItem[],
+		alreadyTruncated = false
+	): Promise<Array<{ path: string; vector: number[] }>> {
+		try {
+			return await this.fetchApiBatchWithRetry(endpoint, headers, batch);
+		} catch (err: unknown) {
+			if (this.shouldCancel) {
+				throw new Error("用户取消了计算任务。");
+			}
+			const isSplitEligible =
+				err instanceof ApiHttpError && (err.status === 400 || err.status === 413);
+			if (!isSplitEligible) {
+				throw err;
+			}
+			if (batch.length > 1) {
+				const mid = Math.ceil(batch.length / 2);
+				const left = await this.computeApiBatchAdaptive(endpoint, headers, batch.slice(0, mid));
+				const right = await this.computeApiBatchAdaptive(endpoint, headers, batch.slice(mid));
+				return [...left, ...right];
+			}
+			if (!alreadyTruncated && batch.length === 1) {
+				const item = batch[0];
+				const combinedLen = `${item.title}\n${item.contentSnippet}`.length;
+				if (combinedLen > 256) {
+					const truncated: NoteItem = {
+						...item,
+						title: item.title.slice(0, 80),
+						contentSnippet: item.contentSnippet.slice(0, 200),
+					};
+					return await this.computeApiBatchAdaptive(endpoint, headers, [truncated], true);
+				}
+			}
+			throw err;
+		}
 	}
 
 	private async computeViaApi(
@@ -503,7 +657,7 @@ export class EmbeddingService {
 				}
 				const batch = batches[batchIdx];
 				try {
-					const entries = await this.fetchApiBatchWithRetry(endpoint, headers, batch);
+					const entries = await this.computeApiBatchAdaptive(endpoint, headers, batch);
 					if (this.shouldCancel || errorState.fatal) {
 						return;
 					}
@@ -636,6 +790,9 @@ export class EmbeddingService {
 		child.stderr.on("data", (chunk: ByteChunkLike) => {
 			if (this.daemonProcess !== child) return;
 			this.daemonStderrData += chunk.toString("utf8");
+			if (this.daemonStderrData.length > EmbeddingService.MAX_STDERR_CHARS) {
+				this.daemonStderrData = this.daemonStderrData.slice(-EmbeddingService.MAX_STDERR_CHARS);
+			}
 		});
 
 		child.on("error", (err: NodeErrnoLike) => {

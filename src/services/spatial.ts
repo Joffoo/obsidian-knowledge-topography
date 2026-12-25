@@ -579,7 +579,10 @@ export class SpatialComputer {
 			for (let i = 0; i < count; i++) {
 				const item = cachedList[i];
 				currentPaths.add(item.path);
-				const isAnchor = prevPointByPath.has(item.path) && !changedPaths?.has(item.path);
+				const prev = prevPointByPath.get(item.path);
+				const isAnchor =
+					Boolean(prev && Number.isFinite(prev.x) && Number.isFinite(prev.y)) &&
+					!changedPaths?.has(item.path);
 				if (isAnchor) {
 					anchors.push(item);
 					anchorMask[i] = 1;
