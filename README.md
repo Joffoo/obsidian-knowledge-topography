@@ -58,7 +58,7 @@
 - 🏔️ **全原生 80 层微地形等高线**：自研双层原生 **Canvas 2D 渲染引擎**（Marching Squares 等高线提取 + 256-LUT 山体阴影着色 + 空间网格加速命中），彻底告别 Plotly 与 iframe 沙箱。
 - 🧊 **原生 WebGL2 3D 立体地形与像素级 2D ⇄ 3D 过渡**（Interactive 3D Terrain）：直接挂载于 Obsidian Shadow DOM，一键从平面等高线平滑隆起为立体山脉；彻底隐藏坐标墙、刻度与网格，呈现干净的艺术浮雕。通过统一正交/透视视距匹配与 GPU 驱动高程参数，2D ⇄ 3D 切换实现**像素级对齐的无缝隆起与压平**（`t = 0` 峰标最大偏差 `1 px`），并支持 WebGL 上下文复用与退出资源回收。
 - 🪶 **1% 极致容量与零冷启动开销**：零生产依赖（`dependencies: {}`），彻底移除 `plotly.min.js`（`4.85 MB`）与静态 `wasm/`（`82.27 MB`）；`onload()` **零磁盘读取**，关闭视图 30 秒自动释放内存；内置 `MapState v2` 紧凑序列化（按需计算密度矩阵）与 **Int8 / Float16 二进制量化向量缓存**（`cache.idx` + `cache.bin`，自动从旧版 `cache.json` 无损迁移，支持零常驻向量缓冲的流式检索）。
-- ⚡ **高速增量测绘流水线**：内置纯 TypeScript **FastUMAP + 内联 Web Worker** 后台降维（不阻塞主线程，`< 15%` 笔记变更自动增量锚定投影）、可分离 1D 高斯二维 KDE、缓存优先两阶段索引与批量并发 API 向量请求；离线本地模式采用纯 TS 分词器（`local_tokenizer.js`）+ 常驻守护进程（`local_runner.js`）+ 首次运行按需下载的轻量 ONNX 运行时（`ort-runtime/`）。
+- ⚡ **高速增量测绘流水线**：内置纯 TypeScript **FastUMAP + 内联 Web Worker** 后台降维（不阻塞主线程，`< 15%` 笔记变更自动增量锚定投影，并在降维前对文档向量副本执行 **Mean Centering** 均值中心化以降低长文 Hubness 偏差）、可分离 1D 高斯二维 KDE、缓存优先两阶段索引与批量并发 API 向量请求；支持 **章节分段聚合**（默认：短笔记 ≤ 800 字单块直出，长笔记按 `H1`–`H3` 切分并附带面包屑标题最多 4 块加权平均池化 + L2 归一化，零正文时回退标题大纲）与 **单段截断** 双策略，内置增强 Markdown 清洗（保留代码块语义摘要，不注入 `tags` 与目录）；本地离线模式采用纯 TS 分词器（`local_tokenizer.js`）+ 常驻守护进程（`local_runner.js`，自动读取 `config.json` 与 `1_Pooling/config.json` 对齐 `cls` / `mean` / `max` / `mean_sqrt_len` 池化并将默认序列上限从 96 放宽至 `512` token）+ 首次运行按需下载的轻量 ONNX 运行时（`ort-runtime/`）；缓存 `profileKey` 自动联动策略版本、字数预算与本地序列上限。
 - 🪟 **2D / 3D 统一悬停预览卡与双链方向弧线**：鼠标悬停任意节点时，在 2D 与 3D 视图中均弹出完全一致的毛玻璃预览卡（标题、目录色点、所属山峰、双链数及搜索匹配度），并投射弯曲的双链弧线（**蓝色** = 出链、**绿色** = 反链、**金色** = 互链）。
 - 🔍 **语义寻山与统一排名徽标**（Semantic Search & `#1`–`#N` Badges）：左上角悬浮搜索胶囊支持自然语言检索全库，输出匹配度与所属山脉，并在 2D 与 3D 地图上通过统一的投影徽标 `#1`–`#N` 同步标注（单击定位、双击打开笔记）。
 - 🎯 **防遮挡左右布局与可拖拽详情卡**（Draggable Radar HUD）：搜索列表固定在左侧，节点详情卡（Radar HUD）默认停靠于右上工具栏下方，彻底避免面板遮挡；按住标题栏六点把手即可在视口内自由拖拽让位，窄屏下双向自动折叠避让。卡片同时展示相似度最高的 **Top-3 语义近邻**与关联**双向链接**（标注 `↗ 出链`、`↙ 反链`、`⇄ 互链`），点击条目即可打开对应笔记。
@@ -76,7 +76,7 @@
   - 采用自适应带宽核密度与局部非极大值抑制（NMS）锚定知识高地，支持 OpenAI 兼容接口、DeepSeek、本地 Ollama（`127.0.0.1`）等；
   - **流式 SSE + 双阶段看门狗**：拆解首包建连超时（15s）与流空闲超时（30s），原生兼容推理/思考模型（支持 `reasoning_content` 与 `<think>` 剥离），支持一键取消及 CORS 自动回退；
   - **透明降级与独立刷新**：大模型失败时给出明确告警，兜底采用跨山峰 TF-IDF 本地命名；命令面板提供 `仅重新命名山峰`，无需重算 UMAP。
-- ⚡ **灵活的双模向量引擎**：支持 **OpenAI 兼容在线接口**（Ollama、SiliconFlow、DeepSeek、OpenAI）与 **本地离线 ONNX 模型**（如 `bge-m3`、`jina-embeddings-v2`），并内置连通性与 TTFB 流式探测诊断。
+- ⚡ **灵活的双模向量引擎**：支持 **OpenAI 兼容在线接口**（Ollama、SiliconFlow、DeepSeek、OpenAI）与 **本地离线 ONNX 模型**（如 `bge-m3`、`jina-embeddings-v2`），并支持在**章节分段聚合**与**单段截断**两种采样策略间自由切换，内置连通性与 TTFB 流式探测诊断。
 - 🌐 **双语原生支持（i18n）与独立 HTML 导出**：设置与视图支持**简体中文** / **English** 切换与自动跟随；可导出完全自包含的交互式网页（零 CDN / 零 Google Fonts），脱离 Obsidian 亦可在任意浏览器探索。
 - 🔒 **严格隐私与零外部遥测**：计算全在本地或你指定的 API 服务完成，无任何行为跟踪、遥测或第三方云端依赖。
 
@@ -87,7 +87,7 @@
 | **仓库总体积**（含文档与资源） | `97.60 MB` | **1.40 MB** raw（`~739 KB` gzip） | 降至 **1.43**%（raw） |
 | **开发依赖** `node_modules/` | `651.06 MB` | **40.33 MB**（`0` 个生产依赖） | 降至 **6.19**% |
 | **内置渲染依赖** `plotly.min.js` | `4.85 MB` | **0 B**（原生 Canvas 2D + WebGL2） | **彻底移除** |
-| **插件主包** `main.js` | — | **91.01 KB** gzip（`289.89 KB` raw） | 含完整 2D/3D 引擎与 Worker |
+| **插件主包** `main.js` | — | **91.01 KB** gzip（`289.89 KB` raw；`v0.2.7` 为 **99.50 KB** gzip / `317.41 KB` raw） | 含完整 2D/3D 引擎、Worker 与分段聚合 |
 | **实际笔记库插件目录**（746 篇笔记） | `661 MB`（5,051 文件） | **1.12 MB**（9 文件，0 子目录） | 降至 **0.17**% |
 | **地图状态** `map_state.json` | `2.07 MB`（v1，746 篇） | **37.16 KB**（v2，合成 500 篇 `17.64 KB`） | -**98.17**%（坐标误差 `< 1e-5`） |
 | **向量缓存**（Int8 量化） | `15.6 MB`（`cache.json`） | ~**791 KB**（`cache.idx` + `cache.bin`） | ~-**95**%（`Recall@8 = 99.38%`） |
@@ -138,7 +138,7 @@
      - 选择 `在线服务` 并填写服务地址（如 Ollama 或云端 API）与模型名称（如 `text-embedding-3-small` / `bge-m3`），轻点 **测试连接** 确保通畅。
      - 或选择 `本地离线` 并指定包含 ONNX 模型的本地文件夹路径（需从仓库根目录放置 [`local_runner.js`](https://raw.githubusercontent.com/Joffoo/obsidian-knowledge-topography/main/local_runner.js) 与 [`local_tokenizer.js`](https://raw.githubusercontent.com/Joffoo/obsidian-knowledge-topography/main/local_tokenizer.js)；首次启用本地离线模式时，插件会从 jsDelivr `https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/dist/` 按需下载官方 `onnxruntime-web` 运行时：`ort-wasm-simd-threaded.wasm`、`ort-wasm-simd-threaded.mjs`、`ort.node.min.js`）。
    - **山峰命名**（Summit Naming）：（可选）配置对话大语言模型（如 `gpt-4o-mini`、`deepseek-chat` 或带思考链的推理模型）与 API Key（本地 `localhost` / `127.0.0.1` 可留空），点击 **测试连接** 确认首包探测通过。
-   - **收录范围**（Included Scope）：按需配置要排除的文件夹与每篇笔记读取字数（推荐 600）。
+   - **收录范围**（Included Scope）：按需配置要排除的文件夹、**采样策略**（可选 `章节分段聚合（精度优先，推荐）` 或 `单段截断（速度优先）`——前者稍慢但语义距离更精确，后者更快且请求更少，切换后自动重置缓存）以及**读取字数**（每篇笔记的结构化章节采样预算，默认 600，修改后自动重算缓存）。
    - **动态交互**（Dynamic Interaction）与**缓存数据**（Cached Data）：按需开启随选聚焦、时光演变滑块、自定义日期属性，选择向量缓存量化精度（默认 `Int8`，可选 `Float16`；旧版 `cache.json` 会自动无损迁移），或清理本地向量缓存。
 3. 点击视图中的 **生成地图** 按钮。
 4. 地图生成后即可探索地貌，常用命令面板命令：
@@ -194,7 +194,7 @@
 - 🏔️ **Native 80-Level Topographic Contours**: Dual-layer **Canvas 2D engine** with Marching Squares contours, 256-LUT hillshading, and spatial-grid hit testing — zero Plotly and zero iframe overhead.
 - 🧊 **Native WebGL2 3D Terrain & Pixel-Locked 2D ⇄ 3D Transition**: Mounted directly inside Obsidian's Shadow DOM. Smoothly uplifts the flat map into a sculpted 3D relief with all axes, grids, and walls completely hidden. Camera-matched projection and GPU-driven elevation keep peak badges pixel-aligned across the handoff (`maxErr = 1 px` at `t = 0`), with WebGL context reuse and clean disposal.
 - 🪶 **1% Capacity Footprint & Zero Cold-Start Disk Reads**: Zero production dependencies (`dependencies: {}`); removed `plotly.min.js` (`4.85 MB`) and static `wasm/` (`82.27 MB`). `onload()` performs **0 disk reads** and releases memory 30s after closing the view. Uses compact `MapState v2` storage (density grid computed on demand) and an **Int8 / Float16 binary quantized vector cache** (`cache.idx` + `cache.bin`, auto-migrated from legacy `cache.json`, zero retained vector buffer via `streamSearch()`).
-- ⚡ **Fast Incremental Pipeline**: Pure-TypeScript **FastUMAP + inline Web Worker** (non-blocking UI; automatic incremental anchor projection when `< 15%` of notes change), separable 1D Gaussian 2D KDE, cache-first two-phase vault indexing, and batched concurrent API embeddings. Local offline mode uses a pure-TS tokenizer (`local_tokenizer.js`), persistent NDJSON daemon (`local_runner.js`), and an on-demand lightweight ONNX runtime (`ort-runtime/`).
+- ⚡ **Fast Incremental Pipeline**: Pure-TypeScript **FastUMAP + inline Web Worker** (non-blocking UI; automatic incremental anchor projection when `< 15%` of notes change; document-only **Mean Centering** before UMAP to reduce length-hubness without mutating raw cache or search queries), separable 1D Gaussian 2D KDE, cache-first two-phase vault indexing, and batched concurrent API embeddings. Supports dual sampling strategies: **Section Pooling** (default: short notes <= 800 chars stay as 1 chunk, long notes split by `H1`–`H3` headings with breadcrumb prefixes up to 4 chunks, weighted mean pooled & L2-normalized, with heading-outline fallback) and **Head Truncation**, paired with enhanced Markdown cleaning (compact code-block stubs, zero `tags`/`folder` injection). Local offline mode uses a pure-TS tokenizer (`local_tokenizer.js`), persistent NDJSON daemon (`local_runner.js`, auto-reading `config.json` and `1_Pooling/config.json` for `cls`/`mean`/`max`/`mean_sqrt_len` pooling with default sequence cap raised from 96 to `512` tokens), and an on-demand lightweight ONNX runtime (`ort-runtime/`). Cache `profileKey` versions strategy, sample budget, and local sequence cap.
 - 🪟 **Unified 2D / 3D Hover Preview & Directional Wikilink Arcs**: Hovering any note displays the same glassmorphic card in both 2D and 3D (title, folder dot, summit domain, link count, search match %) with curved directional arcs (**blue** = outgoing, **green** = incoming, **gold** = bidirectional).
 - 🔍 **Unified Semantic Search & `#1`–`#N` Rank Badges**: Natural-language search across your vault renders matching projected `#1`–`#N` badges identically in both 2D and 3D (click to locate, double-click to open).
 - 🎯 **Non-Overlapping Layout & Draggable Radar HUD**: Search results stay on the left while the Radar HUD docks cleanly on the right below the toolbar capsule. Drag the 6-dot header grip anywhere inside the viewport (narrow viewports mutually collapse automatically). Lists **Top-3 semantic neighbors** and connected **wikilinks** (`↗`, `↙`, `⇄`).
@@ -202,7 +202,7 @@
 - 🕸️ **Synchronized Wikilinks Overlay**: Intersects dynamically with both the **bottom folder filter bar** (click to toggle, double-click to isolate) and the **timeline slider**.
 - 🎨 **Custom Frosted-Glass Theme Dropdown** (7 Themes): 3-band palette swatches, active checkmark, keyboard support (`↑` / `↓` / `Home` / `End` / `Enter` / `Esc`), and persistent selection across: **Shanshui**, **Blueprint**, **Stellar**, **Swiss Minimal**, **Matcha & Bamboo**, **Da Vinci**, and **Contemporary**.
 - 🏷️ **Streaming AI Summit Naming**: NMS peak detection + OpenAI-compatible LLM naming (including DeepSeek & local Ollama) with SSE streaming, dual-stage watchdog (15s TTFB / 30s idle), reasoning-model `<think>` stripping, explicit error notices, cross-cluster TF-IDF fallback, and `Rename Summits Only` command.
-- ⚡ **Dual Embedding Engines**: Supports **OpenAI-compatible APIs** and **offline local ONNX models** (`bge-m3`, `jina-embeddings-v2`) with built-in connectivity & TTFB diagnostics.
+- ⚡ **Dual Embedding Engines**: Supports **OpenAI-compatible APIs** and **offline local ONNX models** (`bge-m3`, `jina-embeddings-v2`) with selectable **Section Pooling** or **Head Truncation** sampling strategies, plus built-in connectivity & TTFB diagnostics.
 - 🌐 **Native Bilingual UI (i18n) & Standalone HTML Export**: Full **English** and **Simplified Chinese** support, plus self-contained interactive HTML export (zero CDN / zero Google Fonts).
 - 🔒 **Zero Telemetry & Strict Privacy**: All processing runs locally or against your configured endpoint only.
 
@@ -213,7 +213,7 @@
 | **Tracked Repo Total** | `97.60 MB` | **1.40 MB** raw (`~739 KB` gzip) | **1.43**% of baseline (raw) |
 | **Dev** `node_modules/` | `651.06 MB` | **40.33 MB** (`0` prod deps) | **6.19**% of baseline |
 | **Bundled** `plotly.min.js` | `4.85 MB` | **0 B** (native Canvas 2D + WebGL2) | **Removed** |
-| **Plugin Bundle** `main.js` | — | **91.01 KB** gzip (`289.89 KB` raw) | Includes 2D/3D engine & Worker |
+| **Plugin Bundle** `main.js` | — | **91.01 KB** gzip (`289.89 KB` raw; `v0.2.7`: **99.50 KB** gzip / `317.41 KB` raw) | Includes 2D/3D engine, Worker & Section Pooling |
 | **Real Vault Plugin Folder** (746 notes) | `661 MB` (5,051 files) | **1.12 MB** (9 files, 0 dirs) | **0.17**% of baseline |
 | **Map State** `map_state.json` | `2.07 MB` (v1, 746 notes) | **37.16 KB** (v2; 500 synthetic: `17.64 KB`) | -**98.17**% (coord err `< 1e-5`) |
 | **Vector Cache** (Int8 quantized) | `15.6 MB` (`cache.json`) | ~**791 KB** (`cache.idx` + `cache.bin`) | ~-**95**% (`Recall@8 = 99.38%`) |
@@ -263,7 +263,7 @@
      - Choose `Online Service` and enter your server URL (e.g. Ollama or cloud endpoint) and embedding model name (e.g., `text-embedding-3-small`), then click **Test Link**.
      - Or choose `Local Offline` and specify the local directory containing your ONNX model (requires [`local_runner.js`](https://raw.githubusercontent.com/Joffoo/obsidian-knowledge-topography/main/local_runner.js) and [`local_tokenizer.js`](https://raw.githubusercontent.com/Joffoo/obsidian-knowledge-topography/main/local_tokenizer.js) from the repository root; when Local Offline mode is enabled for the first time, the plugin downloads the official `onnxruntime-web` runtime files `ort-wasm-simd-threaded.wasm`, `ort-wasm-simd-threaded.mjs`, and `ort.node.min.js` on demand from jsDelivr at `https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/dist/`).
    - **Summit Naming**: (Optional) Configure a chat completion model (including reasoning/thinking models, `gpt-4o-mini`, `deepseek-chat`, or local `localhost` / `127.0.0.1` endpoints) to automatically generate summit domain names, then click **Test Link** to verify TTFB and model routing.
-   - **Included Scope**: Customize folders to exclude and per-note sample length (recommended: 600).
+   - **Included Scope**: Customize folders to exclude, **Sampling Strategy** (`Section Pooling (Accuracy First, Recommended)` or `Head Truncation (Speed First)` — head truncation is faster with fewer requests, while section pooling is slightly slower with higher semantic precision; switching resets cache), and **Sample Length** (structured section sampling budget per note, default: 600; changing resets cache).
    - **Dynamic Interaction** & **Cached Data**: Toggle focus-on-note, timeline slider, custom frontmatter date property, choose vector cache precision (`Int8` default or `Float16`; legacy `cache.json` migrates automatically), or clear cached embeddings.
 3. Click **Generate Map** in the view panel.
 4. Explore your knowledge landscape! Useful Command Palette commands:

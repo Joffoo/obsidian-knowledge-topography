@@ -3,10 +3,13 @@ import { t } from "../i18n";
 import { KnowledgeMapSettings, NoteItem } from "../types";
 import { ensureLocalRuntime } from "./localRuntime";
 
+export const DEFAULT_LOCAL_MAX_SEQ_LEN = 512;
+
 export interface EmbeddingServiceOptions {
 	requestUrlFn?: typeof requestUrl;
 	requestTimeoutMs?: number;
 	backoffBaseMs?: number;
+	localMaxSeqLen?: number;
 }
 
 class ApiHttpError extends Error {
@@ -147,6 +150,7 @@ export class EmbeddingService {
 	private readonly requestUrlFn: typeof requestUrl;
 	private readonly requestTimeoutMs: number;
 	private readonly backoffBaseMs: number;
+	private readonly localMaxSeqLen?: number;
 	private shouldCancel = false;
 	private daemonProcess: ChildProcess | null = null;
 	private daemonPluginDir = "";
@@ -162,6 +166,7 @@ export class EmbeddingService {
 		this.requestUrlFn = options.requestUrlFn ?? requestUrl;
 		this.requestTimeoutMs = options.requestTimeoutMs ?? EmbeddingService.DEFAULT_REQUEST_TIMEOUT_MS;
 		this.backoffBaseMs = options.backoffBaseMs ?? EmbeddingService.API_BACKOFF_BASE_MS;
+		this.localMaxSeqLen = options.localMaxSeqLen;
 	}
 
 	updateSettings(settings: KnowledgeMapSettings): void {
@@ -338,6 +343,82 @@ export class EmbeddingService {
 		}
 	}
 
+	private static readonly CHUNK_PATH_SEP = "\u0000kmchunk\u0000";
+
+	private static l2NormalizeVector(vec: number[]): number[] | null {
+		let sumSq = 0;
+		for (let i = 0; i < vec.length; i++) {
+			sumSq += vec[i] * vec[i];
+		}
+		const norm = Math.sqrt(sumSq);
+		if (!Number.isFinite(norm) || norm <= 1e-12) {
+			return null;
+		}
+		const invNorm = 1 / norm;
+		const out = new Array<number>(vec.length);
+		for (let i = 0; i < vec.length; i++) {
+			out[i] = vec[i] * invNorm;
+		}
+		return out;
+	}
+
+	private poolChunkVectors(
+		chunksByNote: Array<{ notePath: string; chunks: Array<{ path: string; weight: number }> }>,
+		rawResults: Map<string, number[]>
+	): Map<string, number[]> {
+		const pooledResults = new Map<string, number[]>();
+		for (let i = 0; i < chunksByNote.length; i++) {
+			const entry = chunksByNote[i];
+			let expectedDim = 0;
+			let acc: Float64Array | null = null;
+			let validCount = 0;
+
+			for (let j = 0; j < entry.chunks.length; j++) {
+				const chunkInfo = entry.chunks[j];
+				const rawVec = rawResults.get(chunkInfo.path);
+				if (!rawVec || !isFiniteVector(rawVec)) {
+					continue;
+				}
+				const unitVec = EmbeddingService.l2NormalizeVector(rawVec);
+				if (!unitVec) {
+					continue;
+				}
+				if (acc === null) {
+					expectedDim = unitVec.length;
+					acc = new Float64Array(expectedDim);
+				} else if (unitVec.length !== expectedDim) {
+					throw new Error(
+						`同一笔记的不同分块返回了混合向量维度（${expectedDim} 与 ${unitVec.length}）: ${entry.notePath}`
+					);
+				}
+				const w = chunkInfo.weight;
+				for (let d = 0; d < expectedDim; d++) {
+					acc[d] += unitVec[d] * w;
+				}
+				validCount++;
+			}
+
+			if (validCount === 0 || acc === null) {
+				continue;
+			}
+			let pooledSumSq = 0;
+			for (let d = 0; d < expectedDim; d++) {
+				pooledSumSq += acc[d] * acc[d];
+			}
+			const pooledNorm = Math.sqrt(pooledSumSq);
+			if (!Number.isFinite(pooledNorm) || pooledNorm <= 1e-12) {
+				continue;
+			}
+			const invNorm = 1 / pooledNorm;
+			const normalized = new Array<number>(expectedDim);
+			for (let d = 0; d < expectedDim; d++) {
+				normalized[d] = acc[d] * invNorm;
+			}
+			pooledResults.set(entry.notePath, normalized);
+		}
+		return pooledResults;
+	}
+
 	async computeEmbeddings(
 		notes: NoteItem[],
 		onProgress?: EmbeddingProgressCallback
@@ -346,11 +427,50 @@ export class EmbeddingService {
 		const results = new Map<string, number[]>();
 		if (notes.length === 0) return results;
 
-		if (this.settings.embeddingMode === "openai-api") {
-			return await this.computeViaApi(notes, onProgress);
-		} else {
-			return await this.computeViaLocalPath(notes, onProgress);
+		const flattened: NoteItem[] = [];
+		const chunksByNote: Array<{ notePath: string; chunks: Array<{ path: string; weight: number }> }> = [];
+
+		for (let i = 0; i < notes.length; i++) {
+			const note = notes[i];
+			const noteChunks: Array<{ path: string; weight: number }> = [];
+			if (note.embeddingSegments && note.embeddingSegments.length > 0) {
+				for (let idx = 0; idx < note.embeddingSegments.length; idx++) {
+					const seg = note.embeddingSegments[idx];
+					const chunkPath = `${note.path}${EmbeddingService.CHUNK_PATH_SEP}${idx}`;
+					const weight = Number.isFinite(seg.weight) && seg.weight > 0 ? seg.weight : 1;
+					flattened.push({
+						path: chunkPath,
+						title: seg.title,
+						folder: note.folder,
+						mtime: note.mtime,
+						ctime: note.ctime,
+						size: seg.text.length,
+						contentSnippet: seg.text,
+					});
+					noteChunks.push({ path: chunkPath, weight });
+				}
+			} else {
+				const chunkPath = `${note.path}${EmbeddingService.CHUNK_PATH_SEP}0`;
+				flattened.push({
+					path: chunkPath,
+					title: note.title,
+					folder: note.folder,
+					mtime: note.mtime,
+					ctime: note.ctime,
+					size: note.size,
+					contentSnippet: note.contentSnippet,
+				});
+				noteChunks.push({ path: chunkPath, weight: 1 });
+			}
+			chunksByNote.push({ notePath: note.path, chunks: noteChunks });
 		}
+
+		const rawResults =
+			this.settings.embeddingMode === "openai-api"
+				? await this.computeViaApi(flattened, onProgress)
+				: await this.computeViaLocalPath(flattened, onProgress);
+
+		return this.poolChunkVectors(chunksByNote, rawResults);
 	}
 
 	async computeQueryEmbedding(query: string): Promise<number[]> {
@@ -486,7 +606,7 @@ export class EmbeddingService {
 		headers: Record<string, string>,
 		batch: NoteItem[]
 	): Promise<Array<{ path: string; vector: number[] }>> {
-		const inputs = batch.map((n) => `${n.title}\n${n.contentSnippet}`);
+		const inputs = batch.map((n) => (n.title ? `${n.title}\n${n.contentSnippet}` : n.contentSnippet));
 		const body = JSON.stringify({
 			input: inputs,
 			model: this.settings.embeddingModelName,
@@ -604,7 +724,7 @@ export class EmbeddingService {
 			}
 			if (!alreadyTruncated && batch.length === 1) {
 				const item = batch[0];
-				const combinedLen = `${item.title}\n${item.contentSnippet}`.length;
+				const combinedLen = (item.title ? `${item.title}\n${item.contentSnippet}` : item.contentSnippet).length;
 				if (combinedLen > 256) {
 					const truncated: NoteItem = {
 						...item,
@@ -854,11 +974,12 @@ export class EmbeddingService {
 		runtimeDir: string,
 		pluginDir: string,
 		notes: NoteItem[],
-		onProgress?: EmbeddingProgressCallback
+		onProgress?: EmbeddingProgressCallback,
+		maxLength?: number
 	): Promise<Map<string, number[]>> {
 		const reqId = this.daemonNextId++;
 		const results = new Map<string, number[]>();
-		const payload = {
+		const payload: Record<string, unknown> = {
 			id: reqId,
 			type: "embed",
 			modelDir,
@@ -870,6 +991,9 @@ export class EmbeddingService {
 				text: n.contentSnippet,
 			})),
 		};
+		if (typeof maxLength === "number" && Number.isFinite(maxLength) && Math.floor(maxLength) > 0) {
+			payload.maxLength = Math.floor(maxLength);
+		}
 
 		return new Promise<Map<string, number[]>>((resolve, reject) => {
 			this.pendingDaemonRequests.set(reqId, {
@@ -900,7 +1024,8 @@ export class EmbeddingService {
 
 	private async computeViaLocalPath(
 		notes: NoteItem[],
-		onProgress?: EmbeddingProgressCallback
+		onProgress?: EmbeddingProgressCallback,
+		maxLength?: number
 	): Promise<Map<string, number[]>> {
 		const localPath = this.settings.localModelPath.trim().replace(/\\/g, "/");
 		if (!localPath) {
@@ -968,7 +1093,8 @@ export class EmbeddingService {
 					runtimeDir,
 					pluginDir,
 					notes,
-					onProgress
+					onProgress,
+					maxLength ?? this.localMaxSeqLen
 				);
 			} catch (err: unknown) {
 				if (this.shouldCancel) {

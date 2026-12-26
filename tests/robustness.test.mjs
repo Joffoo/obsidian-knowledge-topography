@@ -191,10 +191,10 @@ before(async () => {
 		`
 import { TFile } from "obsidian";
 import PluginDefault, { serializeMapStateV2, deserializeMapState } from ${JSON.stringify(path.join(repoRoot, "src/main.ts"))};
-import { VaultIndexer, resolveNoteTimestamp } from ${JSON.stringify(path.join(repoRoot, "src/services/indexer.ts"))};
+import { VaultIndexer, resolveNoteTimestamp, EMBEDDING_PASSAGE_VERSION, buildNoteEmbeddingPayload } from ${JSON.stringify(path.join(repoRoot, "src/services/indexer.ts"))};
 import { EmbeddingCacheManager, buildEmbeddingProfileKey } from ${JSON.stringify(path.join(repoRoot, "src/services/cache.ts"))};
-import { EmbeddingService } from ${JSON.stringify(path.join(repoRoot, "src/services/embedding.ts"))};
-import { SpatialComputer } from ${JSON.stringify(path.join(repoRoot, "src/services/spatial.ts"))};
+import { EmbeddingService, DEFAULT_LOCAL_MAX_SEQ_LEN } from ${JSON.stringify(path.join(repoRoot, "src/services/embedding.ts"))};
+import { SpatialComputer, computeRowMean, meanCenterAndNormalizeRows } from ${JSON.stringify(path.join(repoRoot, "src/services/spatial.ts"))};
 import { projectIncremental } from ${JSON.stringify(path.join(repoRoot, "src/services/fastUmap.ts"))};
 import { DEFAULT_SETTINGS } from ${JSON.stringify(path.join(repoRoot, "src/types.ts"))};
 export {
@@ -204,10 +204,15 @@ export {
 	deserializeMapState,
 	VaultIndexer,
 	resolveNoteTimestamp,
+	EMBEDDING_PASSAGE_VERSION,
+	buildNoteEmbeddingPayload,
 	EmbeddingCacheManager,
 	buildEmbeddingProfileKey,
 	EmbeddingService,
+	DEFAULT_LOCAL_MAX_SEQ_LEN,
 	SpatialComputer,
+	computeRowMean,
+	meanCenterAndNormalizeRows,
 	projectIncremental,
 	DEFAULT_SETTINGS,
 };
@@ -764,5 +769,501 @@ test("KnowledgeMapPlugin.renameSummitsOnly succeeds when a cluster representativ
 	const updated = plugin.getMapData();
 	assert.ok(updated);
 	assert.equal(updated.clusters[0].domain, "摄影");
+	plugin.onunload();
+});
+
+test("generateMap sends heading-breadcrumb chunks without tags/folder, retains code-heavy and heading-only notes, skips empty notes, and pools one vector per note", async () => {
+	assert.equal(mod.EMBEDDING_PASSAGE_VERSION, "v2-hchunk4");
+	noticeMessages.length = 0;
+
+	const folderSecret = "SECRET_FOLDER_ALPHA_999";
+	const tagSecret = "SECRET_TAG_BETA_888";
+
+	const longNoteFile = makeTFile(`${folderSecret}/long-architecture.md`);
+	const codeNoteFile = makeTFile(`${folderSecret}/code-snippet.md`);
+	const outlineNoteFile = makeTFile(`${folderSecret}/outline-only.md`);
+	const emptyNoteFile = makeTFile(`${folderSecret}/truly-empty.md`);
+
+	const pad = (label, targetLen = 400) => `${label} `.repeat(Math.ceil(targetLen / (label.length + 1))).slice(0, targetLen).trim();
+	const longNoteContent = [
+		"---",
+		`tags: [${tagSecret}]`,
+		"date: 2025-01-01",
+		"---",
+		"%% hidden obsidian comment %%",
+		"<!-- hidden html comment -->",
+		"# long-architecture",
+		`Overview intro paragraph. ${pad("intro", 420)}`,
+		"## Ingestion Stage",
+		`Pipeline collects raw documents. ${pad("ingestion", 420)}`,
+		"## Middle Retrieval",
+		`Vector quantization and MIDDLE_MARKER_XYZ accelerate lookup. ${pad("retrieval", 420)}`,
+		"## Evaluation Metrics",
+		`Recall and NDCG verify ranking stability. ${pad("metrics", 320)}`,
+		"## Tail Synthesis",
+		`Final TAIL_CONCEPT_QUANTUM_777 drives downstream mapping. ${pad("tail", 520)}`,
+	].join("\r\n");
+
+	const codeNoteContent = [
+		"---",
+		`tags: [${tagSecret}]`,
+		"---",
+		"```typescript",
+		"export function computeVectorProjection(sourceMatrix: number[], targetDim: number) {",
+		"  return sourceMatrix.slice(0, targetDim);",
+		"}",
+		"```",
+	].join("\n");
+
+	const outlineNoteContent = [
+		"# outline-only",
+		"## Core Principles",
+		"### Modular Isolation",
+		"## Deployment Checklist",
+	].join("\n");
+
+	const emptyNoteContent = [
+		"---",
+		`tags: [${tagSecret}]`,
+		"---",
+		"%% only comment %%",
+		"   ",
+		"<!-- only html -->",
+	].join("\n");
+
+	const files = [longNoteFile, codeNoteFile, outlineNoteFile, emptyNoteFile];
+	const contents = new Map([
+		[longNoteFile.path, longNoteContent],
+		[codeNoteFile.path, codeNoteContent],
+		[outlineNoteFile.path, outlineNoteContent],
+		[emptyNoteFile.path, emptyNoteContent],
+	]);
+	const caches = new Map([
+		[longNoteFile.path, { tags: [{ tag: `#${tagSecret}` }], frontmatter: { tags: [tagSecret] } }],
+		[codeNoteFile.path, { tags: [{ tag: `#${tagSecret}` }], frontmatter: { tags: [tagSecret] } }],
+		[outlineNoteFile.path, { tags: [{ tag: `#${tagSecret}` }] }],
+		[emptyNoteFile.path, { tags: [{ tag: `#${tagSecret}` }] }],
+	]);
+
+	const adapter = createMemoryAdapter();
+	const app = makeApp({ files, contents, caches, adapter });
+	const plugin = new mod.PluginDefault(app, {
+		dir: "plugin",
+		id: "knowledge-topography",
+		name: "Knowledge Topography",
+		version: "0.2.5",
+	});
+	plugin.loadData = async () => ({
+		...mod.DEFAULT_SETTINGS,
+		locale: "zh",
+		maxCharsPerNote: 1000,
+		embeddingMode: "openai-api",
+		apiBaseUrl: "https://example.invalid/v1",
+		apiKey: "test-key",
+		embeddingModelName: "test-model",
+		llmBaseUrl: "",
+		llmApiKey: "",
+	});
+	await plugin.onload();
+
+	const capturedInputs = [];
+	const embedForText = (txt) => {
+		const isTail = txt.includes("TAIL_CONCEPT_QUANTUM_777");
+		const isMid = txt.includes("MIDDLE_MARKER_XYZ");
+		const isCode = txt.includes("[code:typescript");
+		const isOutline = txt.includes("Core Principles / Modular Isolation / Deployment Checklist");
+		return [
+			isTail ? 1.0 : 0.05,
+			isMid ? 1.0 : 0.05,
+			isCode ? 1.0 : 0.05,
+			isOutline ? 1.0 : 0.05,
+			0.1,
+			0.1,
+		];
+	};
+
+	plugin.embeddingService = new mod.EmbeddingService(app, plugin.settings, {
+		requestTimeoutMs: 2000,
+		backoffBaseMs: 5,
+		requestUrlFn: async (params) => {
+			const payload = JSON.parse(params.body);
+			for (const inp of payload.input) {
+				capturedInputs.push(inp);
+			}
+			return {
+				status: 200,
+				text: "",
+				headers: {},
+				json: {
+					data: payload.input.map((inp, index) => ({
+						index,
+						embedding: embedForText(inp),
+					})),
+				},
+			};
+		},
+	});
+
+	await plugin.generateMap(false);
+
+	const mapData = plugin.getMapData();
+	assert.ok(mapData);
+	assert.equal(mapData.points.length, 3);
+	assert.equal(mapData.points.some((p) => p.path === emptyNoteFile.path), false);
+	assert.equal(mapData.points.some((p) => p.path === codeNoteFile.path), true);
+	assert.equal(mapData.points.some((p) => p.path === outlineNoteFile.path), true);
+	assert.equal(plugin.cacheManager.size(), 3);
+
+	assert.ok(capturedInputs.length >= 6);
+	for (const inp of capturedInputs) {
+		assert.equal(inp.includes(folderSecret), false, `folder leaked into embedding input: ${inp}`);
+		assert.equal(inp.includes(tagSecret), false, `tag leaked into embedding input: ${inp}`);
+		assert.equal(inp.includes("hidden obsidian comment"), false);
+		assert.equal(inp.includes("hidden html comment"), false);
+	}
+
+	assert.ok(
+		capturedInputs.some((inp) => inp.includes("long-architecture > Middle Retrieval") && inp.includes("MIDDLE_MARKER_XYZ"))
+	);
+	assert.ok(
+		capturedInputs.some((inp) => inp.includes("long-architecture > Tail Synthesis") && inp.includes("TAIL_CONCEPT_QUANTUM_777"))
+	);
+	assert.ok(
+		capturedInputs.some((inp) => inp.includes("[code:typescript") && inp.includes("computeVectorProjection"))
+	);
+	assert.ok(
+		capturedInputs.some((inp) => inp.includes("Core Principles / Modular Isolation / Deployment Checklist"))
+	);
+
+	const searchResults = await plugin.searchTopography("TAIL_CONCEPT_QUANTUM_777");
+	assert.ok(searchResults.length > 0);
+	assert.equal(searchResults[0].path, longNoteFile.path);
+
+	const cachedVectors = await plugin.cacheManager.loadVectorsForCompute();
+	const longCached = cachedVectors.find((c) => c.path === longNoteFile.path);
+	assert.ok(longCached);
+	const normSq = longCached.vector.reduce((s, v) => s + v * v, 0);
+	assert.ok(Math.abs(Math.sqrt(normSq) - 1) < 0.05);
+
+	plugin.onunload();
+});
+
+test("buildNoteEmbeddingPayload enforces clean markdown stripping and zero tag/folder leakage", () => {
+	const raw = [
+		"---",
+		"tags: [private-tag]",
+		"---",
+		"> [!info] Callout Title",
+		"> Callout text with [link](https://example.com/secret) and **bold** and <b>html</b>",
+		"| ColA | ColB |",
+		"| --- | --- |",
+		"| val1 | val2 |",
+		"---",
+		"Visit https://example.org/bare-url for details.",
+	].join("\r\n");
+
+	const payload = mod.buildNoteEmbeddingPayload(raw, "TestDoc", 600);
+	assert.ok(payload.contentSnippet.includes("Callout Title"));
+	assert.ok(payload.contentSnippet.includes("val1 val2"));
+	assert.equal(payload.contentSnippet.includes("private-tag"), false);
+	assert.equal(payload.contentSnippet.includes("[!info]"), false);
+	assert.equal(payload.contentSnippet.includes("https://"), false);
+	assert.equal(payload.contentSnippet.includes("<b>"), false);
+	assert.equal(payload.embeddingSegments.length, 1);
+	assert.equal(payload.embeddingSegments[0].title, "TestDoc");
+	assert.equal(payload.embeddingSegments[0].weight, 1.0);
+});
+
+test("buildNoteEmbeddingPayload keeps short multi-heading notes in one chunk and splits long notes", () => {
+	const shortRaw = [
+		"# ShortNote",
+		"## Background",
+		"Short overview paragraph explaining the concept briefly.",
+		"## Method",
+		"Simple two-step procedure used in daily notes.",
+		"## Takeaway",
+		"One concise conclusion sentence to remember.",
+	].join("\n");
+
+	const shortPayload = mod.buildNoteEmbeddingPayload(shortRaw, "ShortNote", 1000);
+	assert.equal(shortPayload.embeddingSegments.length, 1);
+	assert.equal(shortPayload.embeddingSegments[0].title, "ShortNote");
+	assert.equal(shortPayload.embeddingSegments[0].weight, 1.0);
+	assert.ok(shortPayload.embeddingSegments[0].text.includes("Background"));
+	assert.ok(shortPayload.embeddingSegments[0].text.includes("Method"));
+	assert.ok(shortPayload.embeddingSegments[0].text.includes("Takeaway"));
+	assert.ok(shortPayload.embeddingSegments[0].text.includes("concise conclusion"));
+	assert.equal(shortPayload.embeddingSegments[0].text.includes("ShortNote >"), false);
+
+	const pad = (label, len) => `${label} `.repeat(Math.ceil(len / (label.length + 1))).slice(0, len).trim();
+	const longRaw = [
+		"# LongNote",
+		"## Opening",
+		pad("opening", 320),
+		"## Middle",
+		pad("middle", 320),
+		"## Ending",
+		pad("ending", 320),
+	].join("\n");
+
+	const longPayload = mod.buildNoteEmbeddingPayload(longRaw, "LongNote", 1000);
+	assert.equal(longPayload.embeddingSegments.length, 3);
+	assert.equal(longPayload.embeddingSegments[0].weight, 1.5);
+	assert.equal(longPayload.embeddingSegments[1].weight, 1.0);
+	assert.equal(longPayload.embeddingSegments[2].weight, 1.0);
+	assert.ok(longPayload.embeddingSegments[1].title.includes("LongNote > Middle"));
+	assert.ok(longPayload.embeddingSegments[2].title.includes("LongNote > Ending"));
+
+	const singlePayload = mod.buildNoteEmbeddingPayload(longRaw, "LongNote", 1000, "single-pass");
+	assert.equal(singlePayload.embeddingSegments.length, 1);
+	assert.equal(singlePayload.embeddingSegments[0].title, "LongNote");
+	assert.equal(singlePayload.embeddingSegments[0].weight, 1.0);
+	assert.ok(singlePayload.embeddingSegments[0].text.length <= 1000);
+});
+
+test("EmbeddingService throws clear error on mixed chunk dimensions for the same note", async () => {
+	const app = makeApp();
+	const settings = {
+		...mod.DEFAULT_SETTINGS,
+		embeddingMode: "openai-api",
+		apiBaseUrl: "https://example.invalid/v1",
+		apiKey: "test-key",
+		embeddingModelName: "test-model",
+	};
+	const note = {
+		path: "Notes/mixed-dim.md",
+		title: "mixed-dim",
+		folder: "Notes",
+		mtime: 1,
+		ctime: 1,
+		size: 100,
+		contentSnippet: "summary",
+		embeddingSegments: [
+			{ title: "mixed-dim > A", text: "first chunk", weight: 1.5 },
+			{ title: "mixed-dim > B", text: "second chunk", weight: 1.0 },
+		],
+	};
+	const svc = new mod.EmbeddingService(app, settings, {
+		requestTimeoutMs: 2000,
+		backoffBaseMs: 5,
+		requestUrlFn: async () => ({
+			status: 200,
+			text: "",
+			headers: {},
+			json: {
+				data: [
+					{ index: 0, embedding: [1, 0, 0] },
+					{ index: 1, embedding: [0, 1] },
+				],
+			},
+		}),
+	});
+	await assert.rejects(() => svc.computeEmbeddings([note]), /混合向量维度/);
+});
+
+test("SpatialComputer.computeMapData and meanCenterAndNormalizeRows handle identical and zero vectors without NaN or input mutation", () => {
+	const input = new Float32Array([
+		1, 2, 3,
+		1, 2, 3,
+		1, 2, 3,
+	]);
+	const snapshot = new Float32Array(input);
+	const mean = mod.computeRowMean(input, 3, 3);
+	const centered = mod.meanCenterAndNormalizeRows(input, 3, 3, mean);
+	assert.deepEqual(Array.from(input), Array.from(snapshot));
+	for (let i = 0; i < centered.length; i++) {
+		assert.ok(Number.isFinite(centered[i]));
+	}
+	const rowNorm = Math.hypot(centered[0], centered[1], centered[2]);
+	assert.ok(Math.abs(rowNorm - 1) < 1e-5);
+
+	const zeros = new Float32Array(6);
+	const centeredZeros = mod.meanCenterAndNormalizeRows(zeros, 2, 3);
+	for (let i = 0; i < centeredZeros.length; i++) {
+		assert.equal(centeredZeros[i], 0);
+	}
+
+	const identicalCached = [
+		{ path: "A/1.md", title: "1", folder: "A", mtime: 1, ctime: 1, vector: [0.5, 0.5, 0.5, 0.5] },
+		{ path: "A/2.md", title: "2", folder: "A", mtime: 1, ctime: 1, vector: [0.5, 0.5, 0.5, 0.5] },
+		{ path: "A/3.md", title: "3", folder: "A", mtime: 1, ctime: 1, vector: [0.5, 0.5, 0.5, 0.5] },
+		{ path: "A/4.md", title: "4", folder: "A", mtime: 1, ctime: 1, vector: [0.5, 0.5, 0.5, 0.5] },
+	];
+	const rawCopy = identicalCached.map((c) => [...c.vector]);
+	const spatial = new mod.SpatialComputer();
+	const mapData = spatial.computeMapData(identicalCached, 24);
+	assert.equal(mapData.points.length, 4);
+	for (const pt of mapData.points) {
+		assert.ok(Number.isFinite(pt.x) && Number.isFinite(pt.y));
+	}
+	for (let i = 0; i < identicalCached.length; i++) {
+		assert.deepEqual(identicalCached[i].vector, rawCopy[i]);
+	}
+});
+
+test("buildEmbeddingProfileKey versions passage strategy, maxCharsPerNote, and local maxSeqLen, and changing maxCharsPerNote resets cache in generateMap", async () => {
+	noticeMessages.length = 0;
+	const apiKey600 = mod.buildEmbeddingProfileKey({
+		...mod.DEFAULT_SETTINGS,
+		embeddingMode: "openai-api",
+		apiBaseUrl: "https://example.invalid/v1/",
+		embeddingModelName: "embed-model",
+		maxCharsPerNote: 600,
+	});
+	const apiKey1200 = mod.buildEmbeddingProfileKey({
+		...mod.DEFAULT_SETTINGS,
+		embeddingMode: "openai-api",
+		apiBaseUrl: "https://example.invalid/v1",
+		embeddingModelName: "embed-model",
+		maxCharsPerNote: 1200,
+	});
+	const apiKeyZero = mod.buildEmbeddingProfileKey({
+		...mod.DEFAULT_SETTINGS,
+		embeddingMode: "openai-api",
+		apiBaseUrl: "https://example.invalid/v1",
+		embeddingModelName: "embed-model",
+		maxCharsPerNote: 0,
+	});
+	const apiKeyTiny = mod.buildEmbeddingProfileKey({
+		...mod.DEFAULT_SETTINGS,
+		embeddingMode: "openai-api",
+		apiBaseUrl: "https://example.invalid/v1",
+		embeddingModelName: "embed-model",
+		maxCharsPerNote: 10,
+	});
+	const localKey600 = mod.buildEmbeddingProfileKey({
+		...mod.DEFAULT_SETTINGS,
+		embeddingMode: "local-path",
+		localModelPath: "E:\\Models\\jina\\",
+		maxCharsPerNote: 600,
+	});
+
+	assert.equal(apiKey600, `openai-api::https://example.invalid/v1::embed-model::${mod.EMBEDDING_PASSAGE_VERSION}::mode=pool::chars=600`);
+	assert.equal(apiKey1200, `openai-api::https://example.invalid/v1::embed-model::${mod.EMBEDDING_PASSAGE_VERSION}::mode=pool::chars=1200`);
+	assert.equal(apiKeyZero, apiKey600);
+	assert.equal(apiKeyTiny, `openai-api::https://example.invalid/v1::embed-model::${mod.EMBEDDING_PASSAGE_VERSION}::mode=pool::chars=50`);
+	assert.notEqual(apiKey600, apiKey1200);
+	assert.equal(
+		localKey600,
+		`local-path::E:/Models/jina::${mod.EMBEDDING_PASSAGE_VERSION}::mode=pool::chars=600::seq=${mod.DEFAULT_LOCAL_MAX_SEQ_LEN}`
+	);
+	const apiKeySingle1200 = mod.buildEmbeddingProfileKey({
+		...mod.DEFAULT_SETTINGS,
+		embeddingMode: "openai-api",
+		apiBaseUrl: "https://example.invalid/v1",
+		embeddingModelName: "embed-model",
+		embeddingStrategy: "single-pass",
+		maxCharsPerNote: 1200,
+	});
+	assert.equal(
+		apiKeySingle1200,
+		`openai-api::https://example.invalid/v1::embed-model::${mod.EMBEDDING_PASSAGE_VERSION}::mode=single::chars=1200`
+	);
+	assert.notEqual(apiKey1200, apiKeySingle1200);
+
+	const pad = (label, len) => `${label} `.repeat(Math.ceil(len / (label.length + 1))).slice(0, len).trim();
+	const files = [
+		makeTFile("Notes/doc1.md"),
+		makeTFile("Notes/doc2.md"),
+		makeTFile("Notes/doc3.md"),
+	];
+	const contents = new Map([
+		[files[0].path, `# Doc1\n## Intro\n${pad("alpha", 1100)}\n## Tail\n${pad("omega", 300)}`],
+		[files[1].path, `# Doc2\n## Intro\n${pad("beta", 1100)}\n## Tail\n${pad("sigma", 300)}`],
+		[files[2].path, `# Doc3\n## Intro\n${pad("gamma", 1100)}\n## Tail\n${pad("theta", 300)}`],
+	]);
+	const adapter = createMemoryAdapter();
+	const app = makeApp({ files, contents, adapter });
+	const plugin = new mod.PluginDefault(app, {
+		dir: "plugin",
+		id: "knowledge-topography",
+		name: "Knowledge Topography",
+		version: "0.2.5",
+	});
+	plugin.loadData = async () => ({
+		...mod.DEFAULT_SETTINGS,
+		locale: "zh",
+		maxCharsPerNote: 600,
+		embeddingMode: "openai-api",
+		apiBaseUrl: "https://example.invalid/v1",
+		apiKey: "test-key",
+		embeddingModelName: "embed-model",
+		llmBaseUrl: "",
+		llmApiKey: "",
+	});
+	await plugin.onload();
+
+	const recordedBatches = [];
+	const createMockEmbeddingService = () =>
+		new mod.EmbeddingService(app, plugin.settings, {
+			requestTimeoutMs: 2000,
+			backoffBaseMs: 5,
+			requestUrlFn: async (params) => {
+				const payload = JSON.parse(params.body);
+				recordedBatches.push(payload.input);
+				return {
+					status: 200,
+					text: "",
+					headers: {},
+					json: {
+						data: payload.input.map((inp, index) => ({
+							index,
+							embedding: [inp.length / 1000, index + 1, plugin.settings.maxCharsPerNote / 600, 0.5],
+						})),
+					},
+				};
+			},
+		});
+
+	plugin.embeddingService = createMockEmbeddingService();
+	await plugin.generateMap(false);
+	const firstRunInputs = recordedBatches.flat();
+	assert.equal(firstRunInputs.length, 6);
+	assert.equal(plugin.cacheManager.size(), 3);
+	for (const f of files) {
+		assert.equal(plugin.cacheManager.hasValid(f.path, f.stat.mtime, apiKey600), true);
+	}
+
+	recordedBatches.length = 0;
+	await plugin.generateMap(false);
+	assert.equal(recordedBatches.flat().length, 0);
+
+	recordedBatches.length = 0;
+	noticeMessages.length = 0;
+	plugin.settings.maxCharsPerNote = 1200;
+	plugin.indexer.updateSettings(plugin.settings);
+	plugin.embeddingService.updateSettings(plugin.settings);
+
+	await plugin.generateMap(false);
+	const rerunInputs = recordedBatches.flat();
+	assert.equal(rerunInputs.length, 6);
+	assert.ok(Math.max(...rerunInputs.map((s) => s.length)) > Math.max(...firstRunInputs.map((s) => s.length)));
+	assert.equal(plugin.cacheManager.size(), 3);
+	for (const f of files) {
+		assert.equal(plugin.cacheManager.hasValid(f.path, f.stat.mtime, apiKey600), false);
+		assert.equal(plugin.cacheManager.hasValid(f.path, f.stat.mtime, apiKey1200), true);
+	}
+	assert.ok(noticeMessages.some((m) => m.includes("向量模型变更") || m.includes("重置缓存")));
+
+	const persistedIdx = JSON.parse(await adapter.read("plugin/cache.idx"));
+	assert.equal(persistedIdx.profileKey, apiKey1200);
+
+	recordedBatches.length = 0;
+	noticeMessages.length = 0;
+	plugin.settings.embeddingStrategy = "single-pass";
+	plugin.indexer.updateSettings(plugin.settings);
+	plugin.embeddingService.updateSettings(plugin.settings);
+
+	await plugin.generateMap(false);
+	const singleRunInputs = recordedBatches.flat();
+	assert.equal(singleRunInputs.length, 3);
+	assert.equal(plugin.cacheManager.size(), 3);
+	for (const f of files) {
+		assert.equal(plugin.cacheManager.hasValid(f.path, f.stat.mtime, apiKey1200), false);
+		assert.equal(plugin.cacheManager.hasValid(f.path, f.stat.mtime, apiKeySingle1200), true);
+	}
+	const persistedSingleIdx = JSON.parse(await adapter.read("plugin/cache.idx"));
+	assert.equal(persistedSingleIdx.profileKey, apiKeySingle1200);
+
 	plugin.onunload();
 });

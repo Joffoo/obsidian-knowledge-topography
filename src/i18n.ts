@@ -69,8 +69,12 @@ export const STRINGS = {
 		ignore_quick_add_btn: "加入排除",
 		ignore_added_notice: "已添加排除目录",
 		ignore_already_exists: "已在排除列表中",
+		strategy_name: "采样策略",
+		strategy_desc: "单段截断更快、请求更少；章节分段聚合稍慢，但语义距离更精确（切换后自动重算缓存）。",
+		strategy_single: "单段截断（速度优先）",
+		strategy_pooling: "章节分段聚合（精度优先，推荐）",
 		sample_name: "读取字数",
-		sample_desc: "每篇笔记前几百字参与测绘，推荐 600。",
+		sample_desc: "控制每篇笔记的结构化章节采样预算（默认 600，修改后将自动重算缓存）。",
 
 		// Section 4
 		sec_interaction: "动态交互",
@@ -209,8 +213,12 @@ export const STRINGS = {
 		ignore_quick_add_btn: "Exclude",
 		ignore_added_notice: "Added to excluded folders",
 		ignore_already_exists: "is already in the list",
+		strategy_name: "Sampling Strategy",
+		strategy_desc: "Head truncation is faster with fewer requests; Section Pooling is slower but yields more accurate semantic distances (switching resets cache).",
+		strategy_single: "Head Truncation (Speed First)",
+		strategy_pooling: "Section Pooling (Accuracy First, Recommended)",
 		sample_name: "Sample Length",
-		sample_desc: "Characters sampled per note (recommended: 600).",
+		sample_desc: "Structured section sampling budget per note (default: 600; changing resets cache).",
 
 		// Section 4
 		sec_interaction: "Dynamic Interaction",

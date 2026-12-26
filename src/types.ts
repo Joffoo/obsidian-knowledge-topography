@@ -1,5 +1,7 @@
 export type EmbeddingMode = "local-path" | "openai-api";
 
+export type EmbeddingStrategy = "single-pass" | "section-pooling";
+
 export type LocaleMode = "auto" | "zh" | "en";
 
 export type CachePrecision = "int8" | "float16";
@@ -16,6 +18,7 @@ export interface KnowledgeMapSettings {
 	llmModelName: string;
 	excludedFolders: string;
 	currentTheme: string;
+	embeddingStrategy: EmbeddingStrategy;
 	maxCharsPerNote: number;
 	contourLevels: number;
 	autoLocateActiveNote: boolean;
@@ -36,6 +39,7 @@ export const DEFAULT_SETTINGS: KnowledgeMapSettings = {
 	llmModelName: "gpt-4o-mini",
 	excludedFolders: "",
 	currentTheme: "shanshui",
+	embeddingStrategy: "section-pooling",
 	maxCharsPerNote: 600,
 	contourLevels: 32,
 	autoLocateActiveNote: true,
@@ -43,6 +47,12 @@ export const DEFAULT_SETTINGS: KnowledgeMapSettings = {
 	timeFrontmatterKey: "date",
 	cachePrecision: "int8",
 };
+
+export interface EmbeddingSegment {
+	title: string;
+	text: string;
+	weight: number;
+}
 
 export interface NoteItem {
 	path: string;
@@ -52,6 +62,7 @@ export interface NoteItem {
 	ctime: number;
 	size: number;
 	contentSnippet: string;
+	embeddingSegments?: EmbeddingSegment[];
 	tags?: string[];
 }
 

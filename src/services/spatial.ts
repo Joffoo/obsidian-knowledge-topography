@@ -186,6 +186,73 @@ function packRows(items: CachedEmbedding[], dim: number): Float32Array {
 	return out;
 }
 
+export function computeRowMean(
+	vectors: Float32Array,
+	count: number,
+	dim: number
+): Float32Array {
+	const mean = new Float32Array(dim);
+	if (count <= 0 || dim <= 0) {
+		return mean;
+	}
+	const acc = new Float64Array(dim);
+	for (let i = 0; i < count; i++) {
+		const base = i * dim;
+		for (let d = 0; d < dim; d++) {
+			acc[d] += vectors[base + d];
+		}
+	}
+	const invCount = 1 / count;
+	for (let d = 0; d < dim; d++) {
+		mean[d] = acc[d] * invCount;
+	}
+	return mean;
+}
+
+export function meanCenterAndNormalizeRows(
+	vectors: Float32Array,
+	count: number,
+	dim: number,
+	providedMean?: Float32Array
+): Float32Array {
+	const mean = providedMean ?? computeRowMean(vectors, count, dim);
+	const out = new Float32Array(count * dim);
+	for (let i = 0; i < count; i++) {
+		const base = i * dim;
+		let sumSq = 0;
+		for (let d = 0; d < dim; d++) {
+			const v = vectors[base + d] - mean[d];
+			out[base + d] = v;
+			sumSq += v * v;
+		}
+		const norm = Math.sqrt(sumSq);
+		if (Number.isFinite(norm) && norm >= 1e-12) {
+			const invNorm = 1 / norm;
+			for (let d = 0; d < dim; d++) {
+				out[base + d] *= invNorm;
+			}
+		} else {
+			let rawSumSq = 0;
+			for (let d = 0; d < dim; d++) {
+				const raw = vectors[base + d];
+				rawSumSq += raw * raw;
+			}
+			const rawNorm = Math.sqrt(rawSumSq);
+			if (Number.isFinite(rawNorm) && rawNorm >= 1e-12) {
+				const invRawNorm = 1 / rawNorm;
+				for (let d = 0; d < dim; d++) {
+					out[base + d] = vectors[base + d] * invRawNorm;
+				}
+			} else {
+				for (let d = 0; d < dim; d++) {
+					out[base + d] = 0;
+				}
+			}
+		}
+	}
+	return out;
+}
+
 function buildGaussianKernel1D(sigmaGrid: number): { kernel: Float32Array; radius: number } {
 	const radius = Math.max(1, Math.ceil(sigmaGrid * 3.5));
 	const kernel = new Float32Array(radius * 2 + 1);
@@ -527,7 +594,8 @@ export class SpatialComputer {
 	): MapData {
 		const dim = validateCachedVectors(cachedList);
 		const count = cachedList.length;
-		const vectors = packRows(cachedList, dim);
+		const rawVectors = packRows(cachedList, dim);
+		const vectors = meanCenterAndNormalizeRows(rawVectors, count, dim);
 		const nNeighbors = Math.min(15, Math.max(2, Math.floor(count / 3)));
 		const start = typeof performance !== "undefined" ? performance.now() : Date.now();
 		const coords = fitFastUmap(vectors, count, dim, { nNeighbors });
@@ -605,14 +673,28 @@ export class SpatialComputer {
 				let elapsedMs = 0;
 
 				if (targets.length > 0) {
-					const existingVectors = packRows(anchors, dim);
+					const allRawVectors = packRows(cachedList, dim);
+					const corpusMean = computeRowMean(allRawVectors, count, dim);
+					const rawExistingVectors = packRows(anchors, dim);
+					const existingVectors = meanCenterAndNormalizeRows(
+						rawExistingVectors,
+						anchors.length,
+						dim,
+						corpusMean
+					);
 					const existingCoords = new Float32Array(anchors.length * 2);
 					for (let i = 0; i < anchors.length; i++) {
 						const prev = prevPointByPath.get(anchors[i].path)!;
 						existingCoords[i * 2] = prev.x;
 						existingCoords[i * 2 + 1] = prev.y;
 					}
-					const newVectors = packRows(targets, dim);
+					const rawNewVectors = packRows(targets, dim);
+					const newVectors = meanCenterAndNormalizeRows(
+						rawNewVectors,
+						targets.length,
+						dim,
+						corpusMean
+					);
 					const k = Math.min(12, Math.max(2, anchors.length));
 
 					let workerRes: { coords: Float32Array; elapsedMs: number } | null = null;
@@ -715,7 +797,8 @@ export class SpatialComputer {
 		shouldAbort: () => boolean
 	): Promise<ComputeMapResult> {
 		const count = cachedList.length;
-		const vectors = packRows(cachedList, dim);
+		const rawVectors = packRows(cachedList, dim);
+		const vectors = meanCenterAndNormalizeRows(rawVectors, count, dim);
 		const nNeighbors = Math.min(15, Math.max(2, Math.floor(count / 3)));
 		const start = typeof performance !== "undefined" ? performance.now() : Date.now();
 

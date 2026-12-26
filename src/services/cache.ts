@@ -6,6 +6,8 @@ import {
 	EmbeddingCacheIndex,
 	KnowledgeMapSettings,
 } from "../types";
+import { DEFAULT_LOCAL_MAX_SEQ_LEN } from "./embedding";
+import { EMBEDDING_PASSAGE_VERSION } from "./indexer";
 
 export interface CacheProfileCheckResult {
 	reset: boolean;
@@ -270,13 +272,15 @@ function insertTopK(hits: BinarySearchHit[], candidate: BinarySearchHit, topK: n
 }
 
 export function buildEmbeddingProfileKey(settings: KnowledgeMapSettings): string {
+	const maxChars = Math.max(50, Math.floor(settings.maxCharsPerNote || 600));
+	const strategy = settings.embeddingStrategy === "single-pass" ? "single" : "pool";
 	if (settings.embeddingMode === "local-path") {
 		const normalizedPath = settings.localModelPath.trim().replace(/\\/g, "/").replace(/\/+$/, "");
-		return `local-path::${normalizedPath}`;
+		return `local-path::${normalizedPath}::${EMBEDDING_PASSAGE_VERSION}::mode=${strategy}::chars=${maxChars}::seq=${DEFAULT_LOCAL_MAX_SEQ_LEN}`;
 	}
 	const normalizedUrl = settings.apiBaseUrl.trim().replace(/\/+$/, "");
 	const normalizedModel = settings.embeddingModelName.trim();
-	return `openai-api::${normalizedUrl}::${normalizedModel}`;
+	return `openai-api::${normalizedUrl}::${normalizedModel}::${EMBEDDING_PASSAGE_VERSION}::mode=${strategy}::chars=${maxChars}`;
 }
 
 export function isValidEmbeddingVector(vector: unknown): vector is number[] {

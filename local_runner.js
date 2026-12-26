@@ -13,13 +13,15 @@ if (process.platform === "win32") {
 
 const DEFAULT_IDLE_MS = 60000;
 const DEFAULT_BATCH_SIZE = 8;
-const DEFAULT_MAX_SEQ_LEN = 96;
+const DEFAULT_MAX_SEQ_LEN = 512;
 
 let cachedOrt = null;
 let cachedRuntimeDir = "";
 let cachedModelDir = "";
 let cachedTokenizer = null;
 let cachedSession = null;
+let cachedPoolingMode = "mean";
+let cachedMaxPositionEmbeddings = null;
 
 function emit(obj, reqId) {
 	const payload = reqId !== undefined ? Object.assign({ id: reqId }, obj) : obj;
@@ -80,6 +82,115 @@ function findOnnxModelFile(modelDir) {
 	return "";
 }
 
+function readJsonIfExists(filePath) {
+	if (!fs.existsSync(filePath)) {
+		return null;
+	}
+	try {
+		return JSON.parse(fs.readFileSync(filePath, "utf8"));
+	} catch {
+		return null;
+	}
+}
+
+function detectPoolingMode(poolingConfig) {
+	if (!poolingConfig || typeof poolingConfig !== "object") {
+		return "mean";
+	}
+	if (poolingConfig.pooling_mode_cls_token === true && !poolingConfig.pooling_mode_mean_tokens) {
+		return "cls";
+	}
+	if (poolingConfig.pooling_mode_max_tokens === true && !poolingConfig.pooling_mode_mean_tokens) {
+		return "max";
+	}
+	if (poolingConfig.pooling_mode_mean_sqrt_len_tokens === true) {
+		return "mean_sqrt_len";
+	}
+	return "mean";
+}
+
+function readModelConfig(modelDir) {
+	const configJson = readJsonIfExists(path.join(modelDir, "config.json"));
+	const rawMaxPos = configJson && typeof configJson === "object" ? configJson.max_position_embeddings : null;
+	const maxPositionEmbeddings = Number.isInteger(rawMaxPos) && rawMaxPos > 0 ? rawMaxPos : null;
+	const poolingConfig = readJsonIfExists(path.join(modelDir, "1_Pooling", "config.json"));
+	const poolingMode = detectPoolingMode(poolingConfig);
+	return { maxPositionEmbeddings, poolingMode };
+}
+
+function resolveMaxSeqLen(requestMaxLength, modelMaxPos) {
+	const floored = typeof requestMaxLength === "number" && Number.isFinite(requestMaxLength) && requestMaxLength > 0
+		? Math.floor(requestMaxLength)
+		: 0;
+	const requested = floored > 0 ? floored : DEFAULT_MAX_SEQ_LEN;
+	if (Number.isInteger(modelMaxPos) && modelMaxPos > 0) {
+		return Math.min(requested, modelMaxPos);
+	}
+	return requested;
+}
+
+function formatEmbedText(item) {
+	const title = item && item.title ? item.title : "";
+	const text = item && item.text ? item.text : "";
+	return title ? `${title}\n${text}` : text;
+}
+
+function poolHiddenStates(rawData, rawMask, batchIndex, seqLen, hiddenDim, poolingMode, out) {
+	const pooled = out && out.length === hiddenDim ? out : new Float32Array(hiddenDim);
+	const bOffset = batchIndex * seqLen;
+
+	if (poolingMode === "cls") {
+		const clsOffset = bOffset * hiddenDim;
+		for (let d = 0; d < hiddenDim; d++) {
+			pooled[d] = rawData[clsOffset + d];
+		}
+		return pooled;
+	}
+
+	if (poolingMode === "max") {
+		let hasActive = false;
+		for (let s = 0; s < seqLen; s++) {
+			if (rawMask[bOffset + s] === 0) continue;
+			const tokenOffset = (bOffset + s) * hiddenDim;
+			if (!hasActive) {
+				for (let d = 0; d < hiddenDim; d++) {
+					pooled[d] = rawData[tokenOffset + d];
+				}
+				hasActive = true;
+			} else {
+				for (let d = 0; d < hiddenDim; d++) {
+					const v = rawData[tokenOffset + d];
+					if (v > pooled[d]) {
+						pooled[d] = v;
+					}
+				}
+			}
+		}
+		if (!hasActive) {
+			pooled.fill(0);
+		}
+		return pooled;
+	}
+
+	pooled.fill(0);
+	let maskSum = 0;
+	for (let s = 0; s < seqLen; s++) {
+		if (rawMask[bOffset + s] === 0) continue;
+		maskSum += 1;
+		const tokenOffset = (bOffset + s) * hiddenDim;
+		for (let d = 0; d < hiddenDim; d++) {
+			pooled[d] += rawData[tokenOffset + d];
+		}
+	}
+	if (maskSum > 0) {
+		const inv = poolingMode === "mean_sqrt_len" ? 1 / Math.sqrt(maskSum) : 1 / maskSum;
+		for (let d = 0; d < hiddenDim; d++) {
+			pooled[d] *= inv;
+		}
+	}
+	return pooled;
+}
+
 async function ensureModelLoaded(modelDir, runtimeDir, reqId) {
 	if (!modelDir || !fs.existsSync(modelDir)) {
 		throw new Error(`Model directory not found: ${modelDir}`);
@@ -88,13 +199,21 @@ async function ensureModelLoaded(modelDir, runtimeDir, reqId) {
 	const ort = ensureOrt(runtimeDir);
 
 	if (cachedModelDir === modelDir && cachedTokenizer && cachedSession) {
-		return { ort, tokenizer: cachedTokenizer, session: cachedSession };
+		return {
+			ort,
+			tokenizer: cachedTokenizer,
+			session: cachedSession,
+			poolingMode: cachedPoolingMode,
+			maxPositionEmbeddings: cachedMaxPositionEmbeddings,
+		};
 	}
 
 	const tokenizerPath = path.join(modelDir, "tokenizer.json");
 	if (!fs.existsSync(tokenizerPath)) {
 		throw new Error(`tokenizer.json not found in ${modelDir}`);
 	}
+
+	const { poolingMode, maxPositionEmbeddings } = readModelConfig(modelDir);
 
 	emit({ type: "status", message: "正在加载分词器..." }, reqId);
 	const tokenizerRaw = fs.readFileSync(tokenizerPath, "utf8");
@@ -119,7 +238,9 @@ async function ensureModelLoaded(modelDir, runtimeDir, reqId) {
 	cachedModelDir = modelDir;
 	cachedTokenizer = tokenizer;
 	cachedSession = session;
-	return { ort, tokenizer, session };
+	cachedPoolingMode = poolingMode;
+	cachedMaxPositionEmbeddings = maxPositionEmbeddings;
+	return { ort, tokenizer, session, poolingMode, maxPositionEmbeddings };
 }
 
 function normalizeVector(pooled, hiddenDim) {
@@ -146,21 +267,19 @@ async function runEmbedRequest(request, reqId) {
 
 	const modelDir = request.modelDir;
 	const runtimeDir = resolveRuntimeDir(request);
-	const { ort, tokenizer, session } = await ensureModelLoaded(modelDir, runtimeDir, reqId);
+	const { ort, tokenizer, session, poolingMode, maxPositionEmbeddings } = await ensureModelLoaded(modelDir, runtimeDir, reqId);
 
 	const batchSize = typeof request.batchSize === "number" && request.batchSize > 0
 		? Math.floor(request.batchSize)
 		: DEFAULT_BATCH_SIZE;
-	const maxSeqLen = typeof request.maxLength === "number" && request.maxLength > 0
-		? Math.floor(request.maxLength)
-		: DEFAULT_MAX_SEQ_LEN;
+	const maxSeqLen = resolveMaxSeqLen(request.maxLength, maxPositionEmbeddings);
 
 	emit({ type: "start", total }, reqId);
 
 	const prepared = new Array(total);
 	for (let i = 0; i < total; i++) {
 		const item = notes[i];
-		const text = `${item.title || ""}\n${item.text || ""}`;
+		const text = formatEmbedText(item);
 		prepared[i] = { item, text, approxLen: text.length };
 	}
 	prepared.sort((a, b) => a.approxLen - b.approxLen);
@@ -229,23 +348,7 @@ async function runEmbedRequest(request, reqId) {
 			const hiddenDim = dims[2];
 			const pooled = new Float32Array(hiddenDim);
 			for (let b = 0; b < bSize; b++) {
-				pooled.fill(0);
-				let maskSum = 0;
-				const bOffset = b * seqLen;
-				for (let s = 0; s < seqLen; s++) {
-					if (rawMask[bOffset + s] === 0) continue;
-					maskSum += 1;
-					const tokenOffset = (bOffset + s) * hiddenDim;
-					for (let d = 0; d < hiddenDim; d++) {
-						pooled[d] += rawData[tokenOffset + d];
-					}
-				}
-				if (maskSum > 0) {
-					const inv = 1 / maskSum;
-					for (let d = 0; d < hiddenDim; d++) {
-						pooled[d] *= inv;
-					}
-				}
+				poolHiddenStates(rawData, rawMask, b, seqLen, hiddenDim, poolingMode, pooled);
 				const item = prepared[i + b].item;
 				emit({ type: "vector", path: item.path, vector: normalizeVector(pooled, hiddenDim) }, reqId);
 			}
@@ -406,7 +509,19 @@ async function main() {
 	await runOneShot(args);
 }
 
-main().catch((err) => {
-	emitError(err, undefined, true);
-	process.exit(1);
-});
+module.exports = {
+	DEFAULT_MAX_SEQ_LEN,
+	detectPoolingMode,
+	readModelConfig,
+	resolveMaxSeqLen,
+	formatEmbedText,
+	poolHiddenStates,
+	normalizeVector,
+};
+
+if (require.main === module) {
+	main().catch((err) => {
+		emitError(err, undefined, true);
+		process.exit(1);
+	});
+}

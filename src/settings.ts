@@ -12,7 +12,7 @@ import {
 } from "obsidian";
 import KnowledgeMapPlugin from "./main";
 import { t } from "./i18n";
-import { CachePrecision, EmbeddingMode, LocaleMode } from "./types";
+import { CachePrecision, EmbeddingMode, EmbeddingStrategy, LocaleMode } from "./types";
 
 type I18nStrings = ReturnType<typeof t>;
 
@@ -196,6 +196,22 @@ export class KnowledgeMapSettingTab extends PluginSettingTab {
 						new Notice(`${selectedFolder} ${i18n.ignore_already_exists}`);
 					}
 				});
+			});
+	}
+
+	private configureStrategySetting(setting: Setting, i18n: I18nStrings): void {
+		setting
+			.setName(i18n.strategy_name)
+			.setDesc(i18n.strategy_desc)
+			.addDropdown((dropdown) => {
+				dropdown
+					.addOption("section-pooling", i18n.strategy_pooling)
+					.addOption("single-pass", i18n.strategy_single)
+					.setValue(this.plugin.settings.embeddingStrategy ?? "section-pooling")
+					.onChange(async (val) => {
+						this.plugin.settings.embeddingStrategy = val as EmbeddingStrategy;
+						await this.plugin.saveSettings();
+					});
 			});
 	}
 
@@ -492,6 +508,13 @@ export class KnowledgeMapSettingTab extends PluginSettingTab {
 					},
 				},
 				{
+					name: i18n.strategy_name,
+					desc: i18n.strategy_desc,
+					render: (setting) => {
+						this.configureStrategySetting(setting, i18n);
+					},
+				},
+				{
 					name: i18n.sample_name,
 					desc: i18n.sample_desc,
 					render: (setting) => {
@@ -694,6 +717,7 @@ export class KnowledgeMapSettingTab extends PluginSettingTab {
 			this.configureQuickAddFolderSetting(new Setting(containerEl), allFolders, i18n);
 		}
 
+		this.configureStrategySetting(new Setting(containerEl), i18n);
 		this.configureSampleSetting(new Setting(containerEl), i18n);
 
 		new Setting(containerEl).setName(i18n.sec_interaction).setHeading();
