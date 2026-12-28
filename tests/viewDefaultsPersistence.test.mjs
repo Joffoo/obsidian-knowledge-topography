@@ -409,11 +409,13 @@ test("loadSettings applies defaults and normalizes defaultViewMode and boolean f
 		defaultShowWikilinks: 1,
 		defaultSearchCollapsed: 0,
 		defaultHudHidden: null,
+		camera3dState: { azimuth: "bad", elevation: 0.7, distance: 0.9, zRatio: 0.36, cx: 0, cy: 0 },
 	});
 	assert.equal(pluginNormalized.settings.defaultViewMode, "2d");
 	assert.equal(pluginNormalized.settings.defaultShowWikilinks, true);
 	assert.equal(pluginNormalized.settings.defaultSearchCollapsed, false);
 	assert.equal(pluginNormalized.settings.defaultHudHidden, false);
+	assert.equal(pluginNormalized.settings.camera3dState, null);
 });
 
 test("KnowledgeMapView.render encodes persisted defaults and saves callback changes across restart", async () => {
@@ -452,18 +454,22 @@ test("KnowledgeMapView.render encodes persisted defaults and saves callback chan
 		cb1.onWikilinksChange(true);
 		cb1.onSearchCollapseChange(true);
 		cb1.onHudVisibilityChange(true);
+		const cameraState = { azimuth: 0.6, elevation: 0.7, distance: 0.9, zRatio: 0.36, cx: 0.2, cy: -0.1 };
+		cb1.onCamera3dChange(cameraState);
 		await new Promise((resolve) => setTimeout(resolve, 10));
 
 		assert.equal(plugin1.settings.defaultViewMode, "25d");
 		assert.equal(plugin1.settings.defaultShowWikilinks, true);
 		assert.equal(plugin1.settings.defaultSearchCollapsed, true);
 		assert.equal(plugin1.settings.defaultHudHidden, true);
-		assert.equal(globalThis.__kmTestSaveCalls.length, 4);
+		assert.deepEqual(plugin1.settings.camera3dState, cameraState);
+		assert.equal(globalThis.__kmTestSaveCalls.length, 5);
 		const lastSaved = globalThis.__kmTestSaveCalls[globalThis.__kmTestSaveCalls.length - 1];
 		assert.equal(lastSaved.defaultViewMode, "25d");
 		assert.equal(lastSaved.defaultShowWikilinks, true);
 		assert.equal(lastSaved.defaultSearchCollapsed, true);
 		assert.equal(lastSaved.defaultHudHidden, true);
+		assert.deepEqual(lastSaved.camera3dState, cameraState);
 
 		const exportedPath = await plugin1.exportStandaloneHtml();
 		const exportedHtml = await adapter.read(exportedPath);
@@ -487,6 +493,7 @@ test("KnowledgeMapView.render encodes persisted defaults and saves callback chan
 		assert.equal(boot2.wl, 1);
 		assert.equal(boot2.sc, 1);
 		assert.equal(boot2.hh, 1);
+		assert.deepEqual(boot2.cam, [0.6, 0.7, 0.9, 0.36, 0.2, -0.1]);
 
 		await view2.onClose();
 	} finally {

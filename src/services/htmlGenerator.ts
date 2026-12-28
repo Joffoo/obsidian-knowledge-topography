@@ -1,5 +1,5 @@
 import { MapData } from "../types";
-import { CompactBootstrapData, CompactPointTuple } from "../renderer/types";
+import { Camera3dState, CompactBootstrapData, CompactPointTuple } from "../renderer/types";
 import { getDefaultShadowMount, RENDERER_FACTORY } from "../renderer/factory";
 import { THEMES, getTheme } from "./themes";
 import { buildRootVarsCss } from "./mapStyles";
@@ -14,6 +14,8 @@ export interface HtmlGeneratorOptions {
 	initialWikilinksVisible?: boolean;
 	initialSearchCollapsed?: boolean;
 	initialHudHidden?: boolean;
+	initialToolbarCollapsed?: boolean;
+	initialCamera3d?: Camera3dState | null;
 }
 
 function escapeHtml(value: string): string {
@@ -89,6 +91,7 @@ export class HtmlMapGenerator {
 		const showWikilinks = options.initialWikilinksVisible === true;
 		const searchCollapsed = options.initialSearchCollapsed === true;
 		const hudHidden = options.initialHudHidden === true;
+		const toolbarCollapsed = options.initialToolbarCollapsed === true;
 		const styleKey = THEMES[initialStyle] ? initialStyle : "shanshui";
 
 		const runtimeThemes: CompactBootstrapData["th"] = {};
@@ -174,6 +177,22 @@ export class HtmlMapGenerator {
 			c.firstCtime && c.firstCtime > 0 ? Math.round(c.firstCtime / 1000) : 0,
 		]);
 
+		const cam = options.initialCamera3d;
+		const camTuple: CompactBootstrapData["cam"] =
+			cam &&
+			[cam.azimuth, cam.elevation, cam.distance, cam.zRatio, cam.cx, cam.cy].every(
+				(n) => typeof n === "number" && Number.isFinite(n)
+			)
+				? [
+						round4(cam.azimuth),
+						round4(cam.elevation),
+						round4(cam.distance),
+						round4(cam.zRatio),
+						round4(cam.cx),
+						round4(cam.cy),
+				  ]
+				: undefined;
+
 		return {
 			v: 2,
 			vn: vaultName,
@@ -190,6 +209,8 @@ export class HtmlMapGenerator {
 			wl: showWikilinks ? 1 : 0,
 			sc: searchCollapsed ? 1 : 0,
 			hh: hudHidden ? 1 : 0,
+			tc: toolbarCollapsed ? 1 : 0,
+			cam: camTuple,
 		};
 	}
 

@@ -142,6 +142,7 @@ export function mountKnowledgeMap(
 	let isWikilinksVisible = Boolean(data.initialWikilinksVisible);
 	let isSearchCollapsed = !!data.initialSearchCollapsed;
 	let isHudHidden = !!data.initialHudHidden;
+	let isToolbarCollapsed = !!data.initialToolbarCollapsed;
 	let visibleFoldersSet = new Set(uniqueFolders);
 	let isolatedFolderName: string | null = null;
 	const folderCountsMap: Record<string, number> = {};
@@ -1522,6 +1523,35 @@ export function mountKnowledgeMap(
 		}
 	}
 
+	function syncToolbarCollapseUi(collapsed: boolean): void {
+		isToolbarCollapsed = collapsed;
+		const capsuleEl = byId(root, "style-switcher-capsule");
+		if (capsuleEl) {
+			capsuleEl.classList.toggle("is-minimized", collapsed);
+		}
+		const collapseBtn = byId<HTMLButtonElement>(root, "style-capsule-collapse-btn");
+		if (collapseBtn) {
+			collapseBtn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+			collapseBtn.title = isZh
+				? collapsed
+					? "展开工具条"
+					: "收起工具条"
+				: collapsed
+				? "Expand toolbar"
+				: "Collapse toolbar";
+		}
+	}
+
+	function setToolbarCollapsed(collapsed: boolean, emitCallback: boolean): void {
+		syncToolbarCollapseUi(collapsed);
+		if (collapsed) {
+			closeStyleDropdown(false);
+		}
+		if (emitCallback && callbacks.onToolbarCollapseChange) {
+			callbacks.onToolbarCollapseChange(collapsed);
+		}
+	}
+
 	function focusSearch(): void {
 		if (isHudHidden) {
 			setHudHidden(false, true);
@@ -1614,6 +1644,11 @@ export function mountKnowledgeMap(
 				callbacks.onViewModeChange(mode);
 			}
 		},
+		onCameraChange: (state) => {
+			if (callbacks.onCamera3dChange) {
+				callbacks.onCamera3dChange(state);
+			}
+		},
 	});
 
 	window.__kmRenderPeakBadges = ensurePeakBadges;
@@ -1625,6 +1660,7 @@ export function mountKnowledgeMap(
 
 	syncSearchCollapseUi(isSearchCollapsed);
 	syncHudVisibilityUi(isHudHidden);
+	syncToolbarCollapseUi(isToolbarCollapsed);
 
 	const plotEl = byId<HTMLElement>(root, "map-plot");
 	if (plotEl) {
@@ -2006,6 +2042,14 @@ export function mountKnowledgeMap(
 			addManagedListener(hudVisibilityBtn, "click", (e) => {
 				e.stopPropagation();
 				setHudHidden(!isHudHidden, true);
+			});
+		}
+
+		const toolbarCollapseBtn = byId<HTMLButtonElement>(root, "style-capsule-collapse-btn");
+		if (toolbarCollapseBtn) {
+			addManagedListener(toolbarCollapseBtn, "click", (e) => {
+				e.stopPropagation();
+				setToolbarCollapsed(!isToolbarCollapsed, true);
 			});
 		}
 

@@ -344,6 +344,8 @@ export class KnowledgeMapView extends ItemView {
 			initialWikilinksVisible: this.plugin.settings.defaultShowWikilinks,
 			initialSearchCollapsed: this.plugin.settings.defaultSearchCollapsed,
 			initialHudHidden: this.plugin.settings.defaultHudHidden,
+			initialToolbarCollapsed: this.plugin.settings.defaultToolbarCollapsed,
+			initialCamera3d: this.plugin.settings.camera3dState,
 		});
 
 		this.disposeMap();
@@ -373,6 +375,14 @@ export class KnowledgeMapView extends ItemView {
 				},
 				onHudVisibilityChange: (hidden) => {
 					this.plugin.settings.defaultHudHidden = hidden;
+					void this.plugin.saveSettings();
+				},
+				onToolbarCollapseChange: (collapsed) => {
+					this.plugin.settings.defaultToolbarCollapsed = collapsed;
+					void this.plugin.saveSettings();
+				},
+				onCamera3dChange: (state) => {
+					this.plugin.settings.camera3dState = state;
 					void this.plugin.saveSettings();
 				},
 				onSearchQuery: async (query: string) => {

@@ -238,6 +238,20 @@ export function decodeBootstrapData(
 		initialWikilinksVisible: raw.wl === 1,
 		initialSearchCollapsed: raw.sc === 1,
 		initialHudHidden: raw.hh === 1,
+		initialToolbarCollapsed: raw.tc === 1,
+		initialCamera3d:
+			Array.isArray(raw.cam) &&
+			raw.cam.length === 6 &&
+			raw.cam.every((n) => typeof n === "number" && Number.isFinite(n))
+				? {
+						azimuth: raw.cam[0],
+						elevation: raw.cam[1],
+						distance: raw.cam[2],
+						zRatio: raw.cam[3],
+						cx: raw.cam[4],
+						cy: raw.cam[5],
+				  }
+				: null,
 	};
 }
 
@@ -259,6 +273,14 @@ export function buildMapDomElements(doc: Document, data: RendererBootstrapData):
 	const wikilinksBtnTitle = isZh ? "显示双链网络" : "Show Wikilinks Network";
 	const initialSearchCollapsed = !!data.initialSearchCollapsed;
 	const initialHudHidden = !!data.initialHudHidden;
+	const initialToolbarCollapsed = !!data.initialToolbarCollapsed;
+	const toolbarCollapseTitle = isZh
+		? initialToolbarCollapsed
+			? "展开工具条"
+			: "收起工具条"
+		: initialToolbarCollapsed
+		? "Expand toolbar"
+		: "Collapse toolbar";
 	const searchCollapseTitle = isZh
 		? initialSearchCollapsed
 			? "展开搜索框"
@@ -387,7 +409,37 @@ export function buildMapDomElements(doc: Document, data: RendererBootstrapData):
 	searchCapsuleContainer.append(searchCapsule, searchResultsPanel);
 	rootEls.push(searchCapsuleContainer);
 
-	const styleSwitcherCapsule = createEl(doc, "div", { id: "style-switcher-capsule" });
+	const styleSwitcherCapsule = createEl(
+		doc,
+		"div",
+		initialToolbarCollapsed
+			? { id: "style-switcher-capsule", class: "is-minimized" }
+			: { id: "style-switcher-capsule" }
+	);
+	const toolbarCollapseBtn = createEl(doc, "button", {
+		type: "button",
+		id: "style-capsule-collapse-btn",
+		class: "capsule-btn style-capsule-collapse",
+		"aria-expanded": initialToolbarCollapsed ? "false" : "true",
+		title: toolbarCollapseTitle,
+	});
+	toolbarCollapseBtn.appendChild(
+		createSvgIcon(
+			doc,
+			13,
+			13,
+			"0 0 24 24",
+			{
+				fill: "none",
+				stroke: "currentColor",
+				"stroke-width": "2.2",
+				"stroke-linecap": "round",
+				"stroke-linejoin": "round",
+			},
+			[{ tag: "path", attrs: { d: "M15 18l-6-6 6-6" } }]
+		)
+	);
+	styleSwitcherCapsule.appendChild(toolbarCollapseBtn);
 	styleSwitcherCapsule.appendChild(
 		createEl(
 			doc,

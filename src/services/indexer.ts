@@ -101,7 +101,7 @@ export function cleanBodyEnhanced(raw: string): { lines: string[]; headings: Ext
 		const stub = summarizeCodeBlock(info, codeBody);
 		const idx = stubPlaceholders.length;
 		stubPlaceholders.push(stub);
-		return `${lead}\u0000CODE${idx}\u0000\n`;
+		return `${lead}\uE000CODE${idx}\uE000\n`;
 	});
 
 	const lines = text.split("\n");
@@ -134,7 +134,7 @@ export function cleanBodyEnhanced(raw: string): { lines: string[]; headings: Ext
 						headings.push({ level, text: hText });
 					}
 				}
-				outLines.push(`\u0000H${level}\u0000${hText}`);
+				outLines.push(`\uE000H${level}\uE000${hText}`);
 			}
 			continue;
 		}
@@ -150,7 +150,7 @@ export function cleanBodyEnhanced(raw: string): { lines: string[]; headings: Ext
 		line = line.replace(/^\s*[-*+]\s+/, "");
 		line = line.replace(/^\s*\d+[.)]\s+/, "");
 		line = stripInlineMarkdown(line);
-		line = line.replace(/\u0000CODE(\d+)\u0000/g, (_match: string, idxStr: string) => stubPlaceholders[Number(idxStr)] || "");
+		line = line.replace(/\uE000CODE(\d+)\uE000/g, (_match: string, idxStr: string) => stubPlaceholders[Number(idxStr)] || "");
 		line = line.replace(/\s+/g, " ").trim();
 		if (line.length > 0) {
 			outLines.push(line);
@@ -206,7 +206,7 @@ function buildHeadingChunksFromCleaned(
 
 	for (const line of lines) {
 		if (!line) continue;
-		const hMatch = line.match(/^\u0000H([1-6])\u0000(.*)$/);
+		const hMatch = line.match(/^\uE000H([1-6])\uE000(.*)$/);
 		if (hMatch) {
 			const level = Number(hMatch[1]);
 			const hText = hMatch[2].trim();
@@ -243,7 +243,7 @@ function buildHeadingChunksFromCleaned(
 	const combinedLines: string[] = [];
 	for (const line of lines) {
 		if (!line) continue;
-		const hMatch = line.match(/^\u0000H([1-6])\u0000(.*)$/);
+		const hMatch = line.match(/^\uE000H([1-6])\uE000(.*)$/);
 		if (hMatch) {
 			const hText = hMatch[2].trim();
 			if (hText.length > 0 && hText.toLowerCase() !== titleNorm) {
@@ -348,7 +348,7 @@ export function buildNoteEmbeddingPayload(
 
 	const proseParts: string[] = [];
 	for (const line of lines) {
-		if (!line || line.startsWith("\u0000H")) continue;
+		if (!line || line.startsWith("\uE000H")) continue;
 		proseParts.push(line);
 	}
 	const proseText = proseParts.join(" ").replace(/\s+/g, " ").trim();

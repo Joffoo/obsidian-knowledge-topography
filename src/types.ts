@@ -1,3 +1,5 @@
+import { Camera3dState } from "./renderer/types";
+
 export type EmbeddingMode = "local-path" | "openai-api";
 
 export type EmbeddingStrategy = "single-pass" | "section-pooling";
@@ -31,6 +33,8 @@ export interface KnowledgeMapSettings {
 	defaultShowWikilinks: boolean;
 	defaultSearchCollapsed: boolean;
 	defaultHudHidden: boolean;
+	defaultToolbarCollapsed: boolean;
+	camera3dState: Camera3dState | null;
 }
 
 export const DEFAULT_SETTINGS: KnowledgeMapSettings = {
@@ -56,6 +60,8 @@ export const DEFAULT_SETTINGS: KnowledgeMapSettings = {
 	defaultShowWikilinks: false,
 	defaultSearchCollapsed: false,
 	defaultHudHidden: false,
+	defaultToolbarCollapsed: false,
+	camera3dState: null,
 };
 
 export interface EmbeddingSegment {

@@ -625,6 +625,16 @@ export default class KnowledgeMapPlugin extends Plugin {
 		this.settings.defaultShowWikilinks = Boolean(this.settings.defaultShowWikilinks);
 		this.settings.defaultSearchCollapsed = Boolean(this.settings.defaultSearchCollapsed);
 		this.settings.defaultHudHidden = Boolean(this.settings.defaultHudHidden);
+		this.settings.defaultToolbarCollapsed = Boolean(this.settings.defaultToolbarCollapsed);
+		const cam = this.settings.camera3dState;
+		this.settings.camera3dState =
+			cam &&
+			typeof cam === "object" &&
+			[cam.azimuth, cam.elevation, cam.distance, cam.zRatio, cam.cx, cam.cy].every(
+				(n) => typeof n === "number" && Number.isFinite(n)
+			)
+				? cam
+				: null;
 	}
 
 	async saveSettings(): Promise<void> {
@@ -837,10 +847,12 @@ export default class KnowledgeMapPlugin extends Plugin {
 				locale: resolveLocale(this.settings.locale),
 				initialViewMode: this.settings.defaultViewMode,
 				initialWikilinksVisible: this.settings.defaultShowWikilinks,
-				initialSearchCollapsed: this.settings.defaultSearchCollapsed,
-				initialHudHidden: this.settings.defaultHudHidden,
-			});
-			await this.app.vault.adapter.write(htmlPath, standaloneHtml);
+			initialSearchCollapsed: this.settings.defaultSearchCollapsed,
+			initialHudHidden: this.settings.defaultHudHidden,
+			initialToolbarCollapsed: this.settings.defaultToolbarCollapsed,
+			initialCamera3d: this.settings.camera3dState,
+		});
+		await this.app.vault.adapter.write(htmlPath, standaloneHtml);
 			return htmlPath;
 		} finally {
 			this.scheduleIdleRelease();

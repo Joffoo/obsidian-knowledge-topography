@@ -1,6 +1,7 @@
 import { FocusArcInput, renderFocusArcsSvg, ScreenArcPoint } from "./focusArcs";
 import { parseCssColor, sampleGridBilinear, smoothstep } from "./hillshade";
 import {
+	Camera3dState,
 	Km3dApi,
 	KmHostApi,
 	MapRuntimeContext,
@@ -45,6 +46,7 @@ export interface Map3dOptions {
 	onRegisterPeakProjector: (fn: ((visFlags: boolean[]) => ProjectedPeakAnchor[] | null) | null) => void;
 	onRegisterPeakFocuser: (fn: ((clusterIdx: number) => void) | null) => void;
 	onModeChange?: (mode: "2d" | "25d") => void;
+	onCameraChange?: (state: Camera3dState) => void;
 }
 
 function getById<T extends Element = HTMLElement>(root: ParentNode, id: string): T | null {
@@ -74,7 +76,7 @@ function colorToFloat4(css: string | undefined, alphaScale = 1): [number, number
 }
 
 export function createMap3dController(options: Map3dOptions): Km3dApi {
-	const { root, hostEl, runtime, host, onRegisterPeakProjector, onRegisterPeakFocuser, onModeChange } = options;
+	const { root, hostEl, runtime, host, onRegisterPeakProjector, onRegisterPeakFocuser, onModeChange, onCameraChange } = options;
 	const {
 		data,
 		normalizePath,
@@ -140,6 +142,53 @@ export function createMap3dController(options: Map3dOptions): Km3dApi {
 		aspectStretch: 1,
 		pointScale: 1,
 	};
+
+	let cameraSaveTimer: number | null = null;
+
+	function persistCameraNow(): void {
+		if (!isActive || isTransitioning || !onCameraChange) return;
+		onCameraChange({
+			azimuth: camState.azimuth,
+			elevation: camState.elevation,
+			distance: camState.distance,
+			zRatio: camState.zRatio,
+			cx: camState.center.x,
+			cy: camState.center.y,
+		});
+	}
+
+	function scheduleCameraSave(): void {
+		if (cameraSaveTimer !== null) window.clearTimeout(cameraSaveTimer);
+		cameraSaveTimer = window.setTimeout(() => {
+			cameraSaveTimer = null;
+			persistCameraNow();
+		}, 300);
+	}
+
+	function flushCameraSave(): void {
+		if (cameraSaveTimer !== null) {
+			window.clearTimeout(cameraSaveTimer);
+			cameraSaveTimer = null;
+		}
+		persistCameraNow();
+	}
+
+	function readSavedCamera(): Camera3dState | null {
+		const s = data.initialCamera3d;
+		if (!s || typeof s !== "object") return null;
+		const keys: Array<keyof Camera3dState> = ["azimuth", "elevation", "distance", "zRatio", "cx", "cy"];
+		for (const k of keys) {
+			if (typeof s[k] !== "number" || !Number.isFinite(s[k])) return null;
+		}
+		return {
+			azimuth: s.azimuth,
+			elevation: clamp(s.elevation, MIN_EL, MAX_EL),
+			distance: clamp(s.distance, MIN_DIST, MAX_DIST),
+			zRatio: clamp(s.zRatio, 0.05, 1),
+			cx: clamp(s.cx, -0.85, 0.85),
+			cy: clamp(s.cy, -0.85, 0.85),
+		};
+	}
 
 	function cancelAnim(): void {
 		if (enterRaf !== null) {
@@ -763,6 +812,7 @@ export function createMap3dController(options: Map3dOptions): Km3dApi {
 				isTransitioning = false;
 				scheduleSettledPeakSync();
 				if (onComplete) onComplete();
+				persistCameraNow();
 			}
 		};
 		animRaf = window.requestAnimationFrame(step);
@@ -848,6 +898,7 @@ export function createMap3dController(options: Map3dOptions): Km3dApi {
 		if (wasMoved) {
 			invalidateNoteProjCache();
 			scheduleSettledPeakSync();
+			persistCameraNow();
 			return;
 		}
 		if (btn === 0 && isActive && plot3dEl) {
@@ -872,6 +923,7 @@ export function createMap3dController(options: Map3dOptions): Km3dApi {
 		camState.distance = clamp(camState.distance * Math.exp(e.deltaY * 0.0011), MIN_DIST, MAX_DIST);
 		applyCameraImmediate();
 		scheduleSettledPeakSync();
+		scheduleCameraSave();
 	}
 
 	function onContextMenu(e: MouseEvent): void {
@@ -942,6 +994,7 @@ export function createMap3dController(options: Map3dOptions): Km3dApi {
 	}
 
 	function dispose3D(): void {
+		flushCameraSave();
 		cancelAnim();
 		externalHoverPath = null;
 		hoveredHit = null;
@@ -1065,11 +1118,12 @@ export function createMap3dController(options: Map3dOptions): Km3dApi {
 		renderer.resize();
 
 		if (immediate) {
-			camState.azimuth = DEFAULT_AZ;
-			camState.elevation = DEFAULT_EL;
-			camState.distance = DEFAULT_DIST;
-			camState.zRatio = DEFAULT_Z_RATIO;
-			camState.center = { x: 0, y: 0, z: 0 };
+			const saved = readSavedCamera();
+			camState.azimuth = saved ? saved.azimuth : DEFAULT_AZ;
+			camState.elevation = saved ? saved.elevation : DEFAULT_EL;
+			camState.distance = saved ? saved.distance : DEFAULT_DIST;
+			camState.zRatio = saved ? saved.zRatio : DEFAULT_Z_RATIO;
+			camState.center = saved ? { x: saved.cx, y: saved.cy, z: 0 } : { x: 0, y: 0, z: 0 };
 			camState.aspectStretch = 1;
 			camState.pointScale = 1;
 
@@ -1154,6 +1208,7 @@ export function createMap3dController(options: Map3dOptions): Km3dApi {
 
 	function exit25D(exitOptions?: { silent?: boolean }): void {
 		if (!isActive || !renderer) return;
+		flushCameraSave();
 		const silent = !!exitOptions?.silent;
 		externalHoverPath = null;
 		clear3DHover();

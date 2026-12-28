@@ -74,6 +74,15 @@ export interface SearchResultEntry {
 	similarityPercent?: number;
 }
 
+export interface Camera3dState {
+	azimuth: number;
+	elevation: number;
+	distance: number;
+	zRatio: number;
+	cx: number;
+	cy: number;
+}
+
 export interface RendererBootstrapData {
 	vaultName: string;
 	isZh: boolean;
@@ -92,6 +101,8 @@ export interface RendererBootstrapData {
 	initialWikilinksVisible?: boolean;
 	initialSearchCollapsed?: boolean;
 	initialHudHidden?: boolean;
+	initialToolbarCollapsed?: boolean;
+	initialCamera3d?: Camera3dState | null;
 }
 
 export type CompactPointTuple = [string, number, number, number, number, number, string?];
@@ -112,6 +123,8 @@ export interface CompactBootstrapData {
 	wl?: 0 | 1;
 	sc?: 0 | 1;
 	hh?: 0 | 1;
+	tc?: 0 | 1;
+	cam?: [number, number, number, number, number, number];
 }
 
 export interface RendererHostCallbacks {
@@ -125,6 +138,8 @@ export interface RendererHostCallbacks {
 	onWikilinksChange?: (visible: boolean) => void;
 	onSearchCollapseChange?: (collapsed: boolean) => void;
 	onHudVisibilityChange?: (hidden: boolean) => void;
+	onToolbarCollapseChange?: (collapsed: boolean) => void;
+	onCamera3dChange?: (state: Camera3dState) => void;
 }
 
 export interface RendererMountHandle {

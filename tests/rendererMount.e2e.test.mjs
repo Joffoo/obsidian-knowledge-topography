@@ -1343,3 +1343,157 @@ test("bootstrap vm: 25d and wl: 1 mount directly into 3D with wikilinks and inte
 	assert.deepEqual(consoleErrors, []);
 	assert.deepEqual(pageErrors, []);
 });
+
+test("style-capsule-collapse-btn minimizes toolbar into a circle and bootstrap tc: 1 restores it", async (t) => {
+	if (!edgePath) {
+		t.skip("msedge.exe not found");
+		return;
+	}
+
+	await loadPage("/shadow");
+	const outcome = await cdp.evaluate(`(async () => {
+		const measure = (root) => {
+			const capsule = root.getElementById("style-switcher-capsule");
+			const rect = capsule.getBoundingClientRect();
+			const btn = root.getElementById("style-capsule-collapse-btn");
+			const resetBtn = root.getElementById("reset-view-btn");
+			return {
+				minimized: capsule.classList.contains("is-minimized"),
+				width: Math.round(rect.width),
+				height: Math.round(rect.height),
+				expanded: btn.getAttribute("aria-expanded"),
+				resetVisible: resetBtn.getBoundingClientRect().width > 0,
+			};
+		};
+
+		const clickHost = document.createElement("div");
+		clickHost.style.width = "1024px";
+		clickHost.style.height = "720px";
+		document.body.appendChild(clickHost);
+		const collapseEvents = [];
+		const handle = window.__KM_MOUNT_IN_SHADOW__(
+			clickHost,
+			window.__kmShadowBootstrap,
+			{ onToolbarCollapseChange: (collapsed) => collapseEvents.push(collapsed) },
+			window.__kmRendererCss
+		);
+		const sr = clickHost.shadowRoot;
+		const before = measure(sr);
+		sr.getElementById("style-capsule-collapse-btn").click();
+		const collapsed = measure(sr);
+		sr.getElementById("style-capsule-collapse-btn").click();
+		const expanded = measure(sr);
+		handle.dispose();
+		clickHost.remove();
+
+		const bootHost = document.createElement("div");
+		bootHost.style.width = "1024px";
+		bootHost.style.height = "720px";
+		document.body.appendChild(bootHost);
+		const bootEvents = [];
+		const bootHandle = window.__KM_MOUNT_IN_SHADOW__(
+			bootHost,
+			{ ...window.__kmShadowBootstrap, tc: 1 },
+			{ onToolbarCollapseChange: (collapsed) => bootEvents.push(collapsed) },
+			window.__kmRendererCss
+		);
+		const bootState = measure(bootHost.shadowRoot);
+		bootHandle.dispose();
+		bootHost.remove();
+
+		return { before, collapsed, expanded, collapseEvents, bootState, bootEvents };
+	})()`);
+
+	assert.equal(outcome.before.minimized, false);
+	assert.equal(outcome.before.expanded, "true");
+	assert.equal(outcome.before.resetVisible, true);
+
+	assert.equal(outcome.collapsed.minimized, true);
+	assert.equal(outcome.collapsed.width, 38);
+	assert.equal(outcome.collapsed.height, 38);
+	assert.equal(outcome.collapsed.expanded, "false");
+	assert.equal(outcome.collapsed.resetVisible, false);
+	assert.deepEqual(outcome.collapseEvents, [true, false]);
+
+	assert.equal(outcome.expanded.minimized, false);
+	assert.equal(outcome.expanded.resetVisible, true);
+
+	assert.equal(outcome.bootState.minimized, true);
+	assert.equal(outcome.bootState.width, 38);
+	assert.equal(outcome.bootState.height, 38);
+	assert.deepEqual(outcome.bootEvents, []);
+
+	assert.deepEqual(consoleErrors, []);
+	assert.deepEqual(pageErrors, []);
+});
+
+test("bootstrap cam restores zoomed 3D camera on mount and wheel zoom emits persisted camera state", async (t) => {
+	if (!edgePath) {
+		t.skip("msedge.exe not found");
+		return;
+	}
+
+	await loadPage("/shadow");
+	const outcome = await cdp.evaluate(`(async () => {
+		const mountWithCam = (cam, cameraEvents) => {
+			const bootHost = document.createElement("div");
+			bootHost.style.width = "1024px";
+			bootHost.style.height = "720px";
+			document.body.appendChild(bootHost);
+			const handle = window.__KM_MOUNT_IN_SHADOW__(
+				bootHost,
+				{ ...window.__kmShadowBootstrap, vm: "25d", cam },
+				{ onCamera3dChange: (state) => cameraEvents.push(state) },
+				window.__kmRendererCss
+			);
+			return { bootHost, handle };
+		};
+
+		const zoomedCam = [0.6, 0.7, 0.9, 0.36, 0.2, -0.1];
+		const firstEvents = [];
+		const first = mountWithCam(zoomedCam, firstEvents);
+		const restoredState = window.__km3d.getCameraState();
+		const eventsAfterMount = firstEvents.slice();
+
+		const plot3d = first.bootHost.shadowRoot.getElementById("map-plot-3d");
+		plot3d.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true, cancelable: true }));
+		const zoomedState = window.__km3d.getCameraState();
+		await new Promise((resolve) => setTimeout(resolve, 450));
+		const emitted = firstEvents[firstEvents.length - 1] || null;
+
+		first.handle.dispose();
+		first.bootHost.remove();
+
+		let secondState = null;
+		if (emitted) {
+			const secondEvents = [];
+			const second = mountWithCam(
+				[emitted.azimuth, emitted.elevation, emitted.distance, emitted.zRatio, emitted.cx, emitted.cy],
+				secondEvents
+			);
+			secondState = window.__km3d.getCameraState();
+			second.handle.dispose();
+			second.bootHost.remove();
+		}
+
+		return { restoredState, eventsAfterMount, zoomedState, emitted, secondState };
+	})()`);
+
+	assert.equal(outcome.restoredState.distance, 0.9);
+	assert.equal(outcome.restoredState.azimuthDeg, 34);
+	assert.equal(outcome.restoredState.elevationDeg, 40);
+	assert.deepEqual(outcome.restoredState.center, { x: 0.2, y: -0.1 });
+	assert.deepEqual(outcome.eventsAfterMount, []);
+
+	assert.ok(outcome.zoomedState.distance < 0.9);
+	assert.ok(outcome.emitted, "wheel zoom should emit a camera state after debounce");
+	assert.ok(Math.abs(outcome.emitted.distance - outcome.zoomedState.distance) < 0.001);
+	assert.ok(outcome.secondState, "emitted state should be re-mountable");
+	assert.equal(outcome.secondState.distance, outcome.zoomedState.distance);
+	assert.equal(outcome.secondState.azimuthDeg, outcome.zoomedState.azimuthDeg);
+	assert.equal(outcome.secondState.elevationDeg, outcome.zoomedState.elevationDeg);
+	assert.deepEqual(outcome.secondState.center, outcome.zoomedState.center);
+
+	assert.deepEqual(consoleErrors, []);
+	assert.deepEqual(pageErrors, []);
+});
