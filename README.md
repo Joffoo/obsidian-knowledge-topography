@@ -1,7 +1,7 @@
 # Obsidian Knowledge Topography (知识地貌)
 
 <div align="center">
-<img src="docs/hero.webp" alt="Knowledge Topography — 7 themes preview" width="860">
+<img src="docs/github-social-preview.png" alt="Knowledge Topography — banner">
 <br>
 
 > 🗺️ **把你的 Obsidian 知识库，画成一张起伏的语义等高线地图**
