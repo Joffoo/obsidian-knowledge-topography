@@ -60,7 +60,6 @@ export interface RendererTheme {
 	peak_markers: string[];
 	peak_badge_type: string;
 	brand_title_format: string;
-	brand_subtitle: string;
 	html_custom_css: string;
 	css_vars: Record<string, string>;
 }
@@ -89,6 +88,10 @@ export interface RendererBootstrapData {
 	initialDensityGrid?: ArrayLike<number>[];
 	showTimeSlider: boolean;
 	allLinks: RendererLink[];
+	initialViewMode?: "2d" | "25d";
+	initialWikilinksVisible?: boolean;
+	initialSearchCollapsed?: boolean;
+	initialHudHidden?: boolean;
 }
 
 export type CompactPointTuple = [string, number, number, number, number, number, string?];
@@ -105,6 +108,10 @@ export interface CompactBootstrapData {
 	cl: Array<[number, string, number, number, number]>;
 	pt: CompactPointTuple[];
 	lk: number[];
+	vm?: "2d" | "25d";
+	wl?: 0 | 1;
+	sc?: 0 | 1;
+	hh?: 0 | 1;
 }
 
 export interface RendererHostCallbacks {
@@ -114,6 +121,10 @@ export interface RendererHostCallbacks {
 	) => void | Promise<SearchResultEntry[] | null>;
 	onThemeChange?: (styleKey: string) => void;
 	onFolderFilterChange?: (visibleFolders: Set<string>) => void;
+	onViewModeChange?: (mode: "2d" | "25d") => void;
+	onWikilinksChange?: (visible: boolean) => void;
+	onSearchCollapseChange?: (collapsed: boolean) => void;
+	onHudVisibilityChange?: (hidden: boolean) => void;
 }
 
 export interface RendererMountHandle {
@@ -208,8 +219,8 @@ export interface Km3dApi {
 	getCameraState: () => Km3dCameraSnapshot;
 	getHoveredNote: () => { path: string; title: string; sx: number; sy: number } | null;
 	getPickableSample: () => { path: string; title: string; sx: number; sy: number; linkCount: number } | null;
-	enter: () => void;
-	exit: () => void;
+	enter: (options?: { immediate?: boolean; silent?: boolean }) => void;
+	exit: (options?: { silent?: boolean }) => void;
 	resetCamera: () => void;
 	focusPeak: (clusterIdx: number) => void;
 	focusNote: (pt: RendererPoint) => void;

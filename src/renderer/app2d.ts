@@ -139,7 +139,9 @@ export function mountKnowledgeMap(
 	const showTimeSlider = data.showTimeSlider;
 	const allLinks = data.allLinks;
 
-	let isWikilinksVisible = false;
+	let isWikilinksVisible = Boolean(data.initialWikilinksVisible);
+	let isSearchCollapsed = !!data.initialSearchCollapsed;
+	let isHudHidden = !!data.initialHudHidden;
 	let visibleFoldersSet = new Set(uniqueFolders);
 	let isolatedFolderName: string | null = null;
 	const folderCountsMap: Record<string, number> = {};
@@ -593,9 +595,7 @@ export function mountKnowledgeMap(
 		}
 	}
 
-	function toggleWikilinks(forceState?: boolean): void {
-		isWikilinksVisible = typeof forceState === "boolean" ? forceState : !isWikilinksVisible;
-
+	function syncWikilinksUi(): void {
 		const btn = byId(root, "wikilinks-toggle-btn");
 		if (btn) {
 			btn.setAttribute("aria-pressed", isWikilinksVisible ? "true" : "false");
@@ -603,8 +603,17 @@ export function mountKnowledgeMap(
 		if (canvas2d) {
 			canvas2d.setWikilinksVisible(isWikilinksVisible);
 		}
+	}
+
+	function toggleWikilinks(forceState?: boolean): void {
+		isWikilinksVisible = typeof forceState === "boolean" ? forceState : !isWikilinksVisible;
+
+		syncWikilinksUi();
 		if (km3d && km3d.isActive()) {
 			km3d.onWikilinksToggle(isWikilinksVisible);
+		}
+		if (callbacks.onWikilinksChange) {
+			callbacks.onWikilinksChange(isWikilinksVisible);
 		}
 	}
 
@@ -1309,16 +1318,12 @@ export function mountKnowledgeMap(
 		syncStyleDropdownUi(resolvedKey);
 
 		const brand = byId<HTMLElement>(root, "brand");
-		const brandSub = byId<HTMLElement>(root, "brand-sub");
 		if (brand) {
 			brand.textContent = theme.brand_title_format.replace(
 				"{vault_name}",
 				vaultName.toUpperCase()
 			);
 			brand.style.fontFamily = theme.font_family_web;
-		}
-		if (brandSub) {
-			brandSub.textContent = theme.brand_subtitle || "";
 		}
 
 		const customStyleEl =
@@ -1457,7 +1462,73 @@ export function mountKnowledgeMap(
 		locateNoteOnMap(safeResults[0].path);
 	}
 
+	function syncSearchCollapseUi(collapsed: boolean): void {
+		isSearchCollapsed = collapsed;
+		const containerEl = byId(root, "search-capsule-container");
+		if (containerEl) {
+			containerEl.classList.toggle("is-minimized", collapsed);
+		}
+		const collapseBtn = byId<HTMLButtonElement>(root, "search-collapse-btn");
+		if (collapseBtn) {
+			collapseBtn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+			collapseBtn.title = isZh
+				? collapsed
+					? "展开搜索框"
+					: "收起搜索框"
+				: collapsed
+				? "Expand search"
+				: "Collapse search";
+		}
+	}
+
+	function setSearchCollapsed(collapsed: boolean, emitCallback: boolean): void {
+		syncSearchCollapseUi(collapsed);
+		if (collapsed) {
+			setPanelExpanded(false);
+		}
+		if (emitCallback && callbacks.onSearchCollapseChange) {
+			callbacks.onSearchCollapseChange(collapsed);
+		}
+	}
+
+	function syncHudVisibilityUi(hidden: boolean): void {
+		isHudHidden = hidden;
+		const hiddenStr = hidden ? "true" : "false";
+		hostEl.setAttribute("data-hud-hidden", hiddenStr);
+		if (isStandaloneBody) {
+			ownerDoc.documentElement.setAttribute("data-hud-hidden", hiddenStr);
+		}
+		const hudVisBtn = byId<HTMLButtonElement>(root, "hud-visibility-btn");
+		if (hudVisBtn) {
+			hudVisBtn.setAttribute("aria-pressed", hiddenStr);
+			hudVisBtn.title = isZh
+				? hidden
+					? "显示浮层工具"
+					: "隐藏浮层工具"
+				: hidden
+				? "Show floating controls"
+				: "Hide floating controls";
+		}
+	}
+
+	function setHudHidden(hidden: boolean, emitCallback: boolean): void {
+		syncHudVisibilityUi(hidden);
+		if (hidden) {
+			closeStyleDropdown(false);
+			hideNodeHoverCard();
+		}
+		if (emitCallback && callbacks.onHudVisibilityChange) {
+			callbacks.onHudVisibilityChange(hidden);
+		}
+	}
+
 	function focusSearch(): void {
+		if (isHudHidden) {
+			setHudHidden(false, true);
+		}
+		if (isSearchCollapsed) {
+			setSearchCollapsed(false, true);
+		}
 		const searchInput = byId<HTMLInputElement>(root, "search-input");
 		if (searchInput) {
 			searchInput.focus();
@@ -1538,6 +1609,11 @@ export function mountKnowledgeMap(
 			customPeakFocuser = fn;
 			window.__kmFocusPeak = fn;
 		},
+		onModeChange: (mode) => {
+			if (callbacks.onViewModeChange) {
+				callbacks.onViewModeChange(mode);
+			}
+		},
 	});
 
 	window.__kmRenderPeakBadges = ensurePeakBadges;
@@ -1546,6 +1622,9 @@ export function mountKnowledgeMap(
 	window.__kmHost = hostApi;
 	window.__km3d = km3d;
 	km3d.bindModeButtons();
+
+	syncSearchCollapseUi(isSearchCollapsed);
+	syncHudVisibilityUi(isHudHidden);
 
 	const plotEl = byId<HTMLElement>(root, "map-plot");
 	if (plotEl) {
@@ -1604,6 +1683,7 @@ export function mountKnowledgeMap(
 
 		renderFolderFilterBar(bootTheme);
 		ensurePeakBadges(bootTheme);
+		syncWikilinksUi();
 
 		const selectEl = byId<HTMLSelectElement>(root, "style-select");
 		const styleDropdownEl = byId<HTMLElement>(root, "style-dropdown");
@@ -1921,6 +2001,15 @@ export function mountKnowledgeMap(
 			});
 		}
 
+		const hudVisibilityBtn = byId<HTMLButtonElement>(root, "hud-visibility-btn");
+		if (hudVisibilityBtn) {
+			addManagedListener(hudVisibilityBtn, "click", (e) => {
+				e.stopPropagation();
+				setHudHidden(!isHudHidden, true);
+			});
+		}
+
+		const searchCollapseBtn = byId<HTMLButtonElement>(root, "search-collapse-btn");
 		const searchInput = byId<HTMLInputElement>(root, "search-input");
 		const searchSubmitBtn = byId(root, "search-submit-btn");
 		const searchClearBtn = byId<HTMLButtonElement>(root, "search-clear-btn");
@@ -1928,6 +2017,17 @@ export function mountKnowledgeMap(
 		const searchResultsPanel = byId(root, "search-results-panel");
 		const searchStatusBar = byId<HTMLElement>(root, "search-status-bar");
 		const searchResultsList = byId(root, "search-results-list");
+
+		if (searchCollapseBtn) {
+			addManagedListener(searchCollapseBtn, "click", (e) => {
+				e.stopPropagation();
+				const nextCollapsed = !isSearchCollapsed;
+				setSearchCollapsed(nextCollapsed, true);
+				if (!nextCollapsed && searchInput) {
+					searchInput.focus();
+				}
+			});
+		}
 
 		function triggerSearch(): void {
 			if (!searchInput) return;
@@ -2195,6 +2295,10 @@ export function mountKnowledgeMap(
 					timeToggleBtn.setAttribute("aria-expanded", isMin ? "false" : "true");
 				});
 			}
+		}
+
+		if (data.initialViewMode === "25d" && km3d) {
+			km3d.enter({ immediate: true, silent: true });
 		}
 	}
 

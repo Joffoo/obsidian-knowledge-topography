@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -27,13 +27,39 @@ class CdpClient {
 		this.nextId = 1;
 		this.pending = new Map();
 		this.listeners = new Map();
+		this.closed = false;
 	}
 
 	async connect() {
 		await new Promise((resolve, reject) => {
-			this.ws.addEventListener("open", resolve, { once: true });
-			this.ws.addEventListener("error", reject, { once: true });
+			const onOpen = () => {
+				this.ws.removeEventListener("error", onErr);
+				this.ws.removeEventListener("close", onCloseEarly);
+				resolve();
+			};
+			const onErr = (err) => {
+				this.ws.removeEventListener("open", onOpen);
+				this.ws.removeEventListener("close", onCloseEarly);
+				reject(err instanceof Error ? err : new Error("WebSocket connection error"));
+			};
+			const onCloseEarly = () => {
+				this.ws.removeEventListener("open", onOpen);
+				this.ws.removeEventListener("error", onErr);
+				reject(new Error("WebSocket closed before opening"));
+			};
+			this.ws.addEventListener("open", onOpen, { once: true });
+			this.ws.addEventListener("error", onErr, { once: true });
+			this.ws.addEventListener("close", onCloseEarly, { once: true });
 		});
+		const rejectAll = (reason) => {
+			this.closed = true;
+			for (const { reject } of this.pending.values()) {
+				reject(new Error(reason));
+			}
+			this.pending.clear();
+		};
+		this.ws.addEventListener("close", () => rejectAll("WebSocket closed"));
+		this.ws.addEventListener("error", () => rejectAll("WebSocket error"));
 		this.ws.addEventListener("message", (event) => {
 			const msg = JSON.parse(String(event.data));
 			if (msg.id !== undefined && this.pending.has(msg.id)) {
@@ -54,10 +80,18 @@ class CdpClient {
 	}
 
 	send(method, params = {}) {
+		if (this.closed) {
+			return Promise.reject(new Error("WebSocket already closed"));
+		}
 		const id = this.nextId++;
 		return new Promise((resolve, reject) => {
 			this.pending.set(id, { resolve, reject });
-			this.ws.send(JSON.stringify({ id, method, params }));
+			try {
+				this.ws.send(JSON.stringify({ id, method, params }));
+			} catch (err) {
+				this.pending.delete(id);
+				reject(err instanceof Error ? err : new Error(String(err)));
+			}
 		});
 	}
 
@@ -74,6 +108,7 @@ class CdpClient {
 	}
 
 	close() {
+		this.closed = true;
 		try {
 			this.ws.close();
 		} catch {
@@ -272,7 +307,7 @@ before(async () => {
 			locale: "zh",
 		})
 	);
-	const shadowHtml = `<!DOCTYPE html><html><head><meta charset="UTF-8"><style>html,body,#host{margin:0;width:100vw;height:100vh;overflow:hidden;}</style></head><body><div id="host"></div><script>${rendererJs.replace(/<\/(script)/gi, "<\\/$1")}</script><script>window.__kmShadowBootstrap = ${bootstrapJson};window.__kmShadowHandle = window.__KM_MOUNT_IN_SHADOW__(document.getElementById("host"), window.__kmShadowBootstrap, { onSearchQuery: () => new Promise((resolve) => { window.__resolvePendingSearch = resolve; }) }, ${JSON.stringify(rendererCss)});</script></body></html>`;
+	const shadowHtml = `<!DOCTYPE html><html><head><meta charset="UTF-8"><style>html,body,#host{margin:0;width:100vw;height:100vh;overflow:hidden;}</style></head><body><div id="host"></div><script>${rendererJs.replace(/<\/(script)/gi, "<\\/$1")}</script><script>window.__kmRendererCss = ${JSON.stringify(rendererCss)};window.__kmShadowBootstrap = ${bootstrapJson};window.__kmShadowHandle = window.__KM_MOUNT_IN_SHADOW__(document.getElementById("host"), window.__kmShadowBootstrap, { onSearchQuery: () => new Promise((resolve) => { window.__resolvePendingSearch = resolve; }) }, window.__kmRendererCss);</script></body></html>`;
 
 	server = http.createServer((req, res) => {
 		res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
@@ -357,35 +392,46 @@ before(async () => {
 });
 
 after(async () => {
+	const procExitPromise =
+		edgeProc && edgeProc.exitCode === null
+			? new Promise((resolve) => {
+					const timer = setTimeout(() => resolve(false), 3000);
+					edgeProc.once("exit", () => {
+						clearTimeout(timer);
+						resolve(true);
+					});
+				})
+			: Promise.resolve(true);
+
 	if (cdp) {
 		try {
-			await cdp.send("Browser.close");
+			await Promise.race([
+				cdp.send("Browser.close"),
+				new Promise((resolve) => setTimeout(resolve, 1000)),
+			]);
 		} catch {
 			void 0;
 		}
 		cdp.close();
 	}
 	if (edgeProc && edgeProc.exitCode === null && !edgeProc.killed) {
-		const exited = new Promise((resolve) => {
-			const timer = setTimeout(() => {
-				try {
-					edgeProc.kill("SIGKILL");
-				} catch {
-					void 0;
-				}
-				resolve();
-			}, 3000);
-			edgeProc.once("exit", () => {
-				clearTimeout(timer);
-				resolve();
-			});
-		});
 		try {
 			edgeProc.kill();
 		} catch {
 			void 0;
 		}
-		await exited;
+	}
+	const cleanExit = await procExitPromise;
+	if (!cleanExit && edgeProc && edgeProc.pid && edgeProc.exitCode === null) {
+		try {
+			if (process.platform === "win32") {
+				execFileSync("taskkill", ["/PID", String(edgeProc.pid), "/T", "/F"], { stdio: "ignore" });
+			} else {
+				edgeProc.kill("SIGKILL");
+			}
+		} catch {
+			void 0;
+		}
 	}
 	if (server) {
 		server.close();
@@ -437,6 +483,7 @@ test("standalone and shadow mounts expose landmarks and hide search controls via
 			"main-stage",
 		];
 		const missing = ids.filter((id) => !root.getElementById(id));
+		const hasBrandSub = !!root.getElementById("brand-sub");
 		const hasCanvas = !!root.querySelector("#map-plot canvas");
 		const hiddenIds = ["search-clear-btn", "search-toggle-btn", "search-status-bar"];
 		const hiddenStates = hiddenIds.map((id) => {
@@ -448,12 +495,13 @@ test("standalone and shadow mounts expose landmarks and hide search controls via
 				inlineStyle: el ? el.getAttribute("style") : null,
 			};
 		});
-		return { missing, hasCanvas, hiddenStates };
+		return { missing, hasBrandSub, hasCanvas, hiddenStates };
 	})()`;
 
 	await loadPage("/");
 	const standalone = await cdp.evaluate(checkScript(false));
 	assert.deepEqual(standalone.missing, []);
+	assert.equal(standalone.hasBrandSub, false);
 	assert.equal(standalone.hasCanvas, true);
 	for (const st of standalone.hiddenStates) {
 		assert.equal(st.hasClass, true, `standalone #${st.id} should have .is-hidden`);
@@ -466,6 +514,7 @@ test("standalone and shadow mounts expose landmarks and hide search controls via
 	await loadPage("/shadow");
 	const shadow = await cdp.evaluate(checkScript(true));
 	assert.deepEqual(shadow.missing, []);
+	assert.equal(shadow.hasBrandSub, false);
 	assert.equal(shadow.hasCanvas, true);
 	for (const st of shadow.hiddenStates) {
 		assert.equal(st.hasClass, true, `shadow #${st.id} should have .is-hidden`);
@@ -499,6 +548,7 @@ test("theme switching updates custom style text and peak badge DOM structures", 
 				markerText: marker ? marker.textContent : "",
 				labelText: label ? label.textContent : "",
 				hasDot: !!dot,
+				hasBrandSub: !!sr.getElementById("brand-sub"),
 				styleText,
 			};
 		};
@@ -512,6 +562,9 @@ test("theme switching updates custom style text and peak badge DOM structures", 
 	})()`);
 
 	const byKey = Object.fromEntries(results.map((r) => [r.key, r]));
+	for (const r of results) {
+		assert.equal(r.hasBrandSub, false);
+	}
 	assert.equal(byKey.swiss.badgeType, "swiss_box");
 	assert.equal(byKey.swiss.labelText, "ALPHA SUMMIT");
 	assert.ok(byKey.swiss.styleText.includes("#E60000"));
@@ -895,4 +948,398 @@ test("shadow mount succeeds when Obsidian Node.prototype.createEl is present", a
 
 	assert.equal(result.error, null);
 	assert.equal(result.ok, true);
+});
+
+test("search-collapse-btn minimizes and expands search capsule and focusSearch auto-expands", async (t) => {
+	if (!edgePath) {
+		t.skip("msedge.exe not found");
+		return;
+	}
+
+	await loadPage("/shadow");
+	const state = await cdp.evaluate(`(async () => {
+		const sr = document.getElementById("host").shadowRoot;
+		const host = document.getElementById("host");
+		const container = sr.getElementById("search-capsule-container");
+		const capsule = sr.getElementById("search-capsule");
+		const collapseBtn = sr.getElementById("search-collapse-btn");
+		const hudBtn = sr.getElementById("hud-visibility-btn");
+		const input = sr.getElementById("search-input");
+		const resultsPanel = sr.getElementById("search-results-panel");
+
+		window.__kmShadowHandle.applySearchResults([
+			{
+				path: "Alpha/First.md",
+				title: "First Note",
+				folder: "Alpha",
+				clusterDomain: "Alpha Summit",
+				x: 0.25,
+				y: 0.35,
+				similarityPercent: 90,
+			},
+		]);
+		const initial = {
+			minimized: container.classList.contains("is-minimized"),
+			expandedAttr: collapseBtn.getAttribute("aria-expanded"),
+			inputDisplay: getComputedStyle(input).display,
+			panelActive: resultsPanel.classList.contains("active"),
+		};
+
+		collapseBtn.click();
+		void capsule.offsetWidth;
+		const collapseDeadline = performance.now() + 2000;
+		while (performance.now() < collapseDeadline) {
+			if (capsule.getBoundingClientRect().width <= 42) break;
+			await new Promise((resolve) => setTimeout(resolve, 40));
+		}
+		const afterCollapse = {
+			minimized: container.classList.contains("is-minimized"),
+			expandedAttr: collapseBtn.getAttribute("aria-expanded"),
+			inputDisplay: getComputedStyle(input).display,
+			panelActive: resultsPanel.classList.contains("active"),
+			panelDisplay: getComputedStyle(resultsPanel).display,
+			capsuleWidth: capsule.getBoundingClientRect().width,
+			capsuleHeight: capsule.getBoundingClientRect().height,
+		};
+
+		collapseBtn.click();
+		const afterExpand = {
+			minimized: container.classList.contains("is-minimized"),
+			expandedAttr: collapseBtn.getAttribute("aria-expanded"),
+			inputDisplay: getComputedStyle(input).display,
+			focused: sr.activeElement === input,
+		};
+
+		collapseBtn.click();
+		hudBtn.click();
+		const minimizedBeforeFocusSearch = container.classList.contains("is-minimized");
+		const hudHiddenBeforeFocusSearch = host.getAttribute("data-hud-hidden");
+		window.__kmShadowHandle.focusSearch();
+		const afterFocusSearch = {
+			minimizedBeforeFocusSearch,
+			hudHiddenBeforeFocusSearch,
+			hudHidden: host.getAttribute("data-hud-hidden"),
+			minimized: container.classList.contains("is-minimized"),
+			expandedAttr: collapseBtn.getAttribute("aria-expanded"),
+			inputDisplay: getComputedStyle(input).display,
+			focused: sr.activeElement === input,
+		};
+
+		return { initial, afterCollapse, afterExpand, afterFocusSearch };
+	})()`);
+
+	assert.equal(state.initial.minimized, false);
+	assert.equal(state.initial.expandedAttr, "true");
+	assert.notEqual(state.initial.inputDisplay, "none");
+	assert.equal(state.initial.panelActive, true);
+
+	assert.equal(state.afterCollapse.minimized, true);
+	assert.equal(state.afterCollapse.expandedAttr, "false");
+	assert.equal(state.afterCollapse.inputDisplay, "none");
+	assert.equal(state.afterCollapse.panelActive, false);
+	assert.equal(state.afterCollapse.panelDisplay, "none");
+	assert.ok(state.afterCollapse.capsuleWidth <= 42, JSON.stringify(state.afterCollapse));
+	assert.ok(state.afterCollapse.capsuleHeight <= 42, JSON.stringify(state.afterCollapse));
+
+	assert.equal(state.afterExpand.minimized, false);
+	assert.equal(state.afterExpand.expandedAttr, "true");
+	assert.notEqual(state.afterExpand.inputDisplay, "none");
+	assert.equal(state.afterExpand.focused, true);
+
+	assert.equal(state.afterFocusSearch.minimizedBeforeFocusSearch, true);
+	assert.equal(state.afterFocusSearch.hudHiddenBeforeFocusSearch, "true");
+	assert.equal(state.afterFocusSearch.hudHidden, "false");
+	assert.equal(state.afterFocusSearch.minimized, false);
+	assert.equal(state.afterFocusSearch.expandedAttr, "true");
+	assert.notEqual(state.afterFocusSearch.inputDisplay, "none");
+	assert.equal(state.afterFocusSearch.focused, true);
+	assert.deepEqual(consoleErrors, []);
+	assert.deepEqual(pageErrors, []);
+});
+
+test("hud-visibility-btn hides and restores floating HUD controls while remaining clickable", async (t) => {
+	if (!edgePath) {
+		t.skip("msedge.exe not found");
+		return;
+	}
+
+	const runCheck = (inShadow) => `(() => {
+		const host = ${inShadow ? 'document.getElementById("host")' : "document.body"};
+		const root = ${inShadow ? "host.shadowRoot" : "document"};
+		const btn = root.getElementById("hud-visibility-btn");
+		if (window.__kmHost && typeof window.__kmHost.locateNote === "function") {
+			window.__kmHost.locateNote("Alpha/First.md");
+		}
+		const ids = [
+			"brand-container",
+			"search-capsule-container",
+			"time-slider-capsule",
+			"folder-filter-bar",
+			"radar-hud",
+			"style-dropdown",
+		];
+		const readDisplays = () =>
+			Object.fromEntries(ids.map((id) => [id, getComputedStyle(root.getElementById(id)).display]));
+
+		const before = {
+			hudHiddenAttr: host.getAttribute("data-hud-hidden"),
+			pressed: btn.getAttribute("aria-pressed"),
+			displays: readDisplays(),
+		};
+
+		btn.click();
+		const btnRect = btn.getBoundingClientRect();
+		const hidden = {
+			hudHiddenAttr: host.getAttribute("data-hud-hidden"),
+			pressed: btn.getAttribute("aria-pressed"),
+			btnDisplay: getComputedStyle(btn).display,
+			btnWidth: btnRect.width,
+			btnHeight: btnRect.height,
+			displays: readDisplays(),
+		};
+
+		btn.click();
+		const restored = {
+			hudHiddenAttr: host.getAttribute("data-hud-hidden"),
+			pressed: btn.getAttribute("aria-pressed"),
+			displays: readDisplays(),
+		};
+
+		return { before, hidden, restored };
+	})()`;
+
+	await loadPage("/shadow");
+	const shadowRes = await cdp.evaluate(runCheck(true));
+	assert.equal(shadowRes.before.hudHiddenAttr, "false");
+	assert.equal(shadowRes.before.pressed, "false");
+	assert.equal(shadowRes.hidden.hudHiddenAttr, "true");
+	assert.equal(shadowRes.hidden.pressed, "true");
+	assert.notEqual(shadowRes.hidden.btnDisplay, "none");
+	assert.ok(shadowRes.hidden.btnWidth > 0 && shadowRes.hidden.btnHeight > 0);
+	for (const [id, disp] of Object.entries(shadowRes.hidden.displays)) {
+		assert.equal(disp, "none", `shadow #${id} should be hidden when data-hud-hidden="true"`);
+	}
+	assert.equal(shadowRes.restored.hudHiddenAttr, "false");
+	assert.equal(shadowRes.restored.pressed, "false");
+	for (const [id, disp] of Object.entries(shadowRes.restored.displays)) {
+		assert.notEqual(disp, "none", `shadow #${id} should be restored`);
+	}
+
+	await loadPage("/");
+	const standaloneRes = await cdp.evaluate(runCheck(false));
+	assert.equal(standaloneRes.hidden.hudHiddenAttr, "true");
+	assert.equal(standaloneRes.hidden.pressed, "true");
+	assert.notEqual(standaloneRes.hidden.btnDisplay, "none");
+	for (const [id, disp] of Object.entries(standaloneRes.hidden.displays)) {
+		assert.equal(disp, "none", `standalone #${id} should be hidden when data-hud-hidden="true"`);
+	}
+	assert.equal(standaloneRes.restored.hudHiddenAttr, "false");
+	for (const [id, disp] of Object.entries(standaloneRes.restored.displays)) {
+		assert.notEqual(disp, "none", `standalone #${id} should be restored`);
+	}
+	assert.deepEqual(consoleErrors, []);
+	assert.deepEqual(pageErrors, []);
+});
+
+test("bootstrap sc: 1 and hh: 1 initialize collapsed/hidden states without firing mount callbacks", async (t) => {
+	if (!edgePath) {
+		t.skip("msedge.exe not found");
+		return;
+	}
+
+	await loadPage("/shadow");
+	const outcome = await cdp.evaluate(`(() => {
+		const bootHost = document.createElement("div");
+		bootHost.style.width = "1024px";
+		bootHost.style.height = "720px";
+		document.body.appendChild(bootHost);
+
+		const searchEvents = [];
+		const hudEvents = [];
+		const handle = window.__KM_MOUNT_IN_SHADOW__(
+			bootHost,
+			{ ...window.__kmShadowBootstrap, sc: 1, hh: 1 },
+			{
+				onSearchCollapseChange: (collapsed) => searchEvents.push(collapsed),
+				onHudVisibilityChange: (hidden) => hudEvents.push(hidden),
+			},
+			window.__kmRendererCss
+		);
+
+		const sr = bootHost.shadowRoot;
+		const searchContainer = sr.getElementById("search-capsule-container");
+		const searchCollapseBtn = sr.getElementById("search-collapse-btn");
+		const hudBtn = sr.getElementById("hud-visibility-btn");
+		const searchInput = sr.getElementById("search-input");
+		const brandContainer = sr.getElementById("brand-container");
+
+		const onMount = {
+			hudHiddenAttr: bootHost.getAttribute("data-hud-hidden"),
+			hudPressed: hudBtn.getAttribute("aria-pressed"),
+			searchMinimized: searchContainer.classList.contains("is-minimized"),
+			searchExpanded: searchCollapseBtn.getAttribute("aria-expanded"),
+			brandDisplay: getComputedStyle(brandContainer).display,
+			searchInputDisplay: getComputedStyle(searchInput).display,
+			searchEvents: searchEvents.slice(),
+			hudEvents: hudEvents.slice(),
+		};
+
+		hudBtn.click();
+		searchCollapseBtn.click();
+		const afterClicks = {
+			hudHiddenAttr: bootHost.getAttribute("data-hud-hidden"),
+			searchMinimized: searchContainer.classList.contains("is-minimized"),
+			brandDisplay: getComputedStyle(brandContainer).display,
+			searchInputDisplay: getComputedStyle(searchInput).display,
+			searchEvents: searchEvents.slice(),
+			hudEvents: hudEvents.slice(),
+		};
+
+		handle.dispose();
+		bootHost.remove();
+		return { onMount, afterClicks };
+	})()`);
+
+	assert.equal(outcome.onMount.hudHiddenAttr, "true");
+	assert.equal(outcome.onMount.hudPressed, "true");
+	assert.equal(outcome.onMount.searchMinimized, true);
+	assert.equal(outcome.onMount.searchExpanded, "false");
+	assert.equal(outcome.onMount.brandDisplay, "none");
+	assert.equal(outcome.onMount.searchInputDisplay, "none");
+	assert.deepEqual(outcome.onMount.searchEvents, []);
+	assert.deepEqual(outcome.onMount.hudEvents, []);
+
+	assert.equal(outcome.afterClicks.hudHiddenAttr, "false");
+	assert.equal(outcome.afterClicks.searchMinimized, false);
+	assert.notEqual(outcome.afterClicks.brandDisplay, "none");
+	assert.notEqual(outcome.afterClicks.searchInputDisplay, "none");
+	assert.deepEqual(outcome.afterClicks.hudEvents, [false]);
+	assert.deepEqual(outcome.afterClicks.searchEvents, [false]);
+	assert.deepEqual(consoleErrors, []);
+	assert.deepEqual(pageErrors, []);
+});
+
+test("bootstrap vm: 25d and wl: 1 mount directly into 3D with wikilinks and interactive toggles fire callbacks", async (t) => {
+	if (!edgePath) {
+		t.skip("msedge.exe not found");
+		return;
+	}
+
+	await loadPage("/shadow");
+	const outcome = await cdp.evaluate(`(async () => {
+		const bootHost = document.createElement("div");
+		bootHost.style.width = "1024px";
+		bootHost.style.height = "720px";
+		document.body.appendChild(bootHost);
+
+		const viewModeEvents = [];
+		const wikilinkEvents = [];
+		const handle = window.__KM_MOUNT_IN_SHADOW__(
+			bootHost,
+			{ ...window.__kmShadowBootstrap, vm: "25d", wl: 1 },
+			{
+				onViewModeChange: (mode) => viewModeEvents.push(mode),
+				onWikilinksChange: (visible) => wikilinkEvents.push(visible),
+			},
+			window.__kmRendererCss
+		);
+
+		const sr = bootHost.shadowRoot;
+		const plot3d = sr.getElementById("map-plot-3d");
+		const plot2d = sr.getElementById("map-plot");
+		const mode2dBtn = sr.getElementById("mode-2d-btn");
+		const mode25dBtn = sr.getElementById("mode-25d-btn");
+		const wikilinksBtn = sr.getElementById("wikilinks-toggle-btn");
+
+		const onMount = {
+			viewModeAttr: bootHost.getAttribute("data-view-mode"),
+			plot3dActive: plot3d.classList.contains("is-active"),
+			plot2dDimmed: plot2d.classList.contains("is-dimmed"),
+			mode25dActive: mode25dBtn.classList.contains("is-active"),
+			mode25dPressed: mode25dBtn.getAttribute("aria-pressed"),
+			mode2dActive: mode2dBtn.classList.contains("is-active"),
+			mode2dPressed: mode2dBtn.getAttribute("aria-pressed"),
+			wikilinksPressed: wikilinksBtn.getAttribute("aria-pressed"),
+			km3dActive: window.__km3d.isActive(),
+			km3dTransitioning: window.__km3d.isTransitioning(),
+			hostWikilinks: window.__kmHost.isWikilinksVisible(),
+			viewModeEvents: viewModeEvents.slice(),
+			wikilinkEvents: wikilinkEvents.slice(),
+		};
+
+		wikilinksBtn.click();
+		const afterWikiOff = {
+			wikilinksPressed: wikilinksBtn.getAttribute("aria-pressed"),
+			hostWikilinks: window.__kmHost.isWikilinksVisible(),
+			wikilinkEvents: wikilinkEvents.slice(),
+		};
+
+		wikilinksBtn.click();
+		const afterWikiOn = {
+			wikilinksPressed: wikilinksBtn.getAttribute("aria-pressed"),
+			hostWikilinks: window.__kmHost.isWikilinksVisible(),
+			wikilinkEvents: wikilinkEvents.slice(),
+		};
+
+		mode2dBtn.click();
+		await new Promise((resolve) => setTimeout(resolve, 680));
+		const after2dClick = {
+			viewModeAttr: bootHost.getAttribute("data-view-mode"),
+			mode2dActive: mode2dBtn.classList.contains("is-active"),
+			mode25dActive: mode25dBtn.classList.contains("is-active"),
+			km3dActive: window.__km3d.isActive(),
+			viewModeEvents: viewModeEvents.slice(),
+		};
+
+		mode25dBtn.click();
+		await new Promise((resolve) => setTimeout(resolve, 800));
+		const after25dClick = {
+			viewModeAttr: bootHost.getAttribute("data-view-mode"),
+			mode2dActive: mode2dBtn.classList.contains("is-active"),
+			mode25dActive: mode25dBtn.classList.contains("is-active"),
+			km3dActive: window.__km3d.isActive(),
+			viewModeEvents: viewModeEvents.slice(),
+		};
+
+		handle.dispose();
+		bootHost.remove();
+		return { onMount, afterWikiOff, afterWikiOn, after2dClick, after25dClick };
+	})()`);
+
+	assert.equal(outcome.onMount.viewModeAttr, "25d");
+	assert.equal(outcome.onMount.plot3dActive, true);
+	assert.equal(outcome.onMount.plot2dDimmed, true);
+	assert.equal(outcome.onMount.mode25dActive, true);
+	assert.equal(outcome.onMount.mode25dPressed, "true");
+	assert.equal(outcome.onMount.mode2dActive, false);
+	assert.equal(outcome.onMount.mode2dPressed, "false");
+	assert.equal(outcome.onMount.wikilinksPressed, "true");
+	assert.equal(outcome.onMount.km3dActive, true);
+	assert.equal(outcome.onMount.km3dTransitioning, false);
+	assert.equal(outcome.onMount.hostWikilinks, true);
+	assert.deepEqual(outcome.onMount.viewModeEvents, []);
+	assert.deepEqual(outcome.onMount.wikilinkEvents, []);
+
+	assert.equal(outcome.afterWikiOff.wikilinksPressed, "false");
+	assert.equal(outcome.afterWikiOff.hostWikilinks, false);
+	assert.deepEqual(outcome.afterWikiOff.wikilinkEvents, [false]);
+
+	assert.equal(outcome.afterWikiOn.wikilinksPressed, "true");
+	assert.equal(outcome.afterWikiOn.hostWikilinks, true);
+	assert.deepEqual(outcome.afterWikiOn.wikilinkEvents, [false, true]);
+
+	assert.equal(outcome.after2dClick.viewModeAttr, "2d");
+	assert.equal(outcome.after2dClick.mode2dActive, true);
+	assert.equal(outcome.after2dClick.mode25dActive, false);
+	assert.equal(outcome.after2dClick.km3dActive, false);
+	assert.deepEqual(outcome.after2dClick.viewModeEvents, ["2d"]);
+
+	assert.equal(outcome.after25dClick.viewModeAttr, "25d");
+	assert.equal(outcome.after25dClick.mode2dActive, false);
+	assert.equal(outcome.after25dClick.mode25dActive, true);
+	assert.equal(outcome.after25dClick.km3dActive, true);
+	assert.deepEqual(outcome.after25dClick.viewModeEvents, ["2d", "25d"]);
+
+	assert.deepEqual(consoleErrors, []);
+	assert.deepEqual(pageErrors, []);
 });

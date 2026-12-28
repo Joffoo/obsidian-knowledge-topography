@@ -272,6 +272,22 @@ export class KnowledgeMapSettingTab extends PluginSettingTab {
 			});
 	}
 
+	private configureViewModeSetting(setting: Setting, i18n: I18nStrings): void {
+		setting
+			.setName(i18n.default_view_mode_name)
+			.setDesc(i18n.default_view_mode_desc)
+			.addDropdown((dropdown) => {
+				dropdown
+					.addOption("2d", i18n.opt_view_2d)
+					.addOption("25d", i18n.opt_view_25d)
+					.setValue(this.plugin.settings.defaultViewMode)
+					.onChange(async (val) => {
+						this.plugin.settings.defaultViewMode = val === "25d" ? "25d" : "2d";
+						await this.plugin.saveSettings();
+					});
+			});
+	}
+
 	private configureCachePrecisionSetting(setting: Setting, i18n: I18nStrings): void {
 		setting
 			.setName(i18n.cache_precision_name)
@@ -574,6 +590,58 @@ export class KnowledgeMapSettingTab extends PluginSettingTab {
 						);
 					},
 				},
+				{
+					name: i18n.default_view_mode_name,
+					desc: i18n.default_view_mode_desc,
+					render: (setting) => {
+						this.configureViewModeSetting(setting, i18n);
+					},
+				},
+				{
+					name: i18n.default_wikilinks_name,
+					desc: i18n.default_wikilinks_desc,
+					render: (setting) => {
+						this.configureToggleSetting(
+							setting,
+							i18n.default_wikilinks_name,
+							i18n.default_wikilinks_desc,
+							() => this.plugin.settings.defaultShowWikilinks,
+							(val) => {
+								this.plugin.settings.defaultShowWikilinks = val;
+							}
+						);
+					},
+				},
+				{
+					name: i18n.default_search_collapsed_name,
+					desc: i18n.default_search_collapsed_desc,
+					render: (setting) => {
+						this.configureToggleSetting(
+							setting,
+							i18n.default_search_collapsed_name,
+							i18n.default_search_collapsed_desc,
+							() => this.plugin.settings.defaultSearchCollapsed,
+							(val) => {
+								this.plugin.settings.defaultSearchCollapsed = val;
+							}
+						);
+					},
+				},
+				{
+					name: i18n.default_hud_hidden_name,
+					desc: i18n.default_hud_hidden_desc,
+					render: (setting) => {
+						this.configureToggleSetting(
+							setting,
+							i18n.default_hud_hidden_name,
+							i18n.default_hud_hidden_desc,
+							() => this.plugin.settings.defaultHudHidden,
+							(val) => {
+								this.plugin.settings.defaultHudHidden = val;
+							}
+						);
+					},
+				},
 			],
 		};
 
@@ -747,6 +815,34 @@ export class KnowledgeMapSettingTab extends PluginSettingTab {
 			() => this.plugin.settings.timeFrontmatterKey,
 			(val) => {
 				this.plugin.settings.timeFrontmatterKey = val;
+			}
+		);
+		this.configureViewModeSetting(new Setting(containerEl), i18n);
+		this.configureToggleSetting(
+			new Setting(containerEl),
+			i18n.default_wikilinks_name,
+			i18n.default_wikilinks_desc,
+			() => this.plugin.settings.defaultShowWikilinks,
+			(val) => {
+				this.plugin.settings.defaultShowWikilinks = val;
+			}
+		);
+		this.configureToggleSetting(
+			new Setting(containerEl),
+			i18n.default_search_collapsed_name,
+			i18n.default_search_collapsed_desc,
+			() => this.plugin.settings.defaultSearchCollapsed,
+			(val) => {
+				this.plugin.settings.defaultSearchCollapsed = val;
+			}
+		);
+		this.configureToggleSetting(
+			new Setting(containerEl),
+			i18n.default_hud_hidden_name,
+			i18n.default_hud_hidden_desc,
+			() => this.plugin.settings.defaultHudHidden,
+			(val) => {
+				this.plugin.settings.defaultHudHidden = val;
 			}
 		);
 

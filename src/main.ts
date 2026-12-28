@@ -3,10 +3,10 @@ import { CachedEmbedding, DEFAULT_SETTINGS, KnowledgeMapSettings, MapData, MapSt
 import { KnowledgeMapSettingTab } from "./settings";
 import { KnowledgeMapView, KNOWLEDGE_MAP_VIEW_TYPE } from "./views/KnowledgeMapView";
 import { EmbeddingCacheManager, buildEmbeddingProfileKey, isValidEmbeddingVector } from "./services/cache";
-import { VaultIndexer, NoteMetadata, resolveNoteTimestamp } from "./services/indexer";
+import { VaultIndexer, NoteMetadata } from "./services/indexer";
 import { EmbeddingService } from "./services/embedding";
 import { LLMSynthesizer, ClusterSample, SynthesizeResult } from "./services/llm";
-import { SpatialComputer, computeDensityGrid } from "./services/spatial";
+import { SpatialComputer } from "./services/spatial";
 import { HtmlMapGenerator } from "./services/htmlGenerator";
 import { t, resolveLocale } from "./i18n";
 
@@ -98,15 +98,6 @@ function parsePointBounds(value: unknown): [number, number, number, number] | nu
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isValidDensityGrid(value: unknown): value is number[][] {
-	return (
-		Array.isArray(value) &&
-		value.length > 0 &&
-		Array.isArray(value[0]) &&
-		value[0].length > 0
-	);
 }
 
 function assignClusterNotes(clusters: PeakCluster[], points: Point2D[]): void {
@@ -378,12 +369,10 @@ export function deserializeMapState(raw: unknown): MapData | null {
 			}
 		}
 
-		const densityGrid = computeDensityGrid(points, gridWidth, gridHeight, gridBounds);
-
 		return {
 			points,
 			clusters,
-			densityGrid,
+			densityGrid: [],
 			gridWidth,
 			gridHeight,
 			gridBounds,
@@ -423,14 +412,10 @@ export function deserializeMapState(raw: unknown): MapData | null {
 		assignClusterNotes(clusters, points);
 	}
 
-	const densityGrid = isValidDensityGrid(raw.densityGrid)
-		? raw.densityGrid
-		: computeDensityGrid(points, gridWidth, gridHeight, gridBounds);
-
 	return {
 		points,
 		clusters,
-		densityGrid,
+		densityGrid: [],
 		gridWidth,
 		gridHeight,
 		gridBounds,
@@ -636,6 +621,10 @@ export default class KnowledgeMapPlugin extends Plugin {
 	async loadSettings(): Promise<void> {
 		const saved = (await this.loadData()) as Record<string, unknown> | null;
 		this.settings = Object.assign({}, DEFAULT_SETTINGS, saved ?? {});
+		this.settings.defaultViewMode = this.settings.defaultViewMode === "25d" ? "25d" : "2d";
+		this.settings.defaultShowWikilinks = Boolean(this.settings.defaultShowWikilinks);
+		this.settings.defaultSearchCollapsed = Boolean(this.settings.defaultSearchCollapsed);
+		this.settings.defaultHudHidden = Boolean(this.settings.defaultHudHidden);
 	}
 
 	async saveSettings(): Promise<void> {
@@ -651,16 +640,11 @@ export default class KnowledgeMapPlugin extends Plugin {
 			if (await this.app.vault.adapter.exists(this.stateFilePath)) {
 				const content = await this.app.vault.adapter.read(this.stateFilePath);
 				const parsed: unknown = JSON.parse(content);
+				const isLegacyV1 = isPlainObject(parsed) && parsed.version !== 2;
 				this.mapData = deserializeMapState(parsed);
-				if (this.mapData && Array.isArray(this.mapData.points)) {
-					for (const pt of this.mapData.points) {
-						const file = this.app.vault.getAbstractFileByPath(pt.path);
-						if (file instanceof TFile) {
-							pt.ctime = resolveNoteTimestamp(this.app, file, this.settings.timeFrontmatterKey);
-						} else if (!pt.ctime || pt.ctime <= 0) {
-							pt.ctime = Date.now();
-						}
-					}
+				if (this.mapData && isLegacyV1) {
+					const migrated = this.mapData;
+					void Promise.resolve().then(() => this.saveMapState(migrated));
 				}
 			}
 		} catch (e: unknown) {
@@ -670,10 +654,11 @@ export default class KnowledgeMapPlugin extends Plugin {
 		}
 	}
 
-	async saveMapState(): Promise<void> {
-		if (!this.mapData) return;
+	async saveMapState(mapDataOverride?: MapData): Promise<void> {
+		const target = mapDataOverride ?? this.mapData;
+		if (!target) return;
 		try {
-			const compact = serializeMapStateV2(this.mapData);
+			const compact = serializeMapStateV2(target);
 			await this.app.vault.adapter.write(this.stateFilePath, JSON.stringify(compact));
 		} catch (e) {
 			console.error("[Knowledge Map] 保存地图状态失败:", e);
@@ -701,6 +686,17 @@ export default class KnowledgeMapPlugin extends Plugin {
 			}
 		}
 		return links;
+	}
+
+	resolveLinksForPoints(points: Point2D[], fallbackLinks?: VaultLinkItem[]): VaultLinkItem[] {
+		const resolved = this.app.metadataCache?.resolvedLinks;
+		if (resolved && Object.keys(resolved).length > 0) {
+			return this.extractVaultLinks(points);
+		}
+		if (Array.isArray(fallbackLinks) && fallbackLinks.length > 0) {
+			return fallbackLinks;
+		}
+		return this.extractVaultLinks(points);
 	}
 
 	async searchTopography(query: string): Promise<SemanticSearchResultItem[]> {
@@ -832,13 +828,17 @@ export default class KnowledgeMapPlugin extends Plugin {
 			const pluginDir = this.manifest.dir ?? `${this.app.vault.configDir}/plugins/knowledge-topography`;
 			const htmlPath = `${pluginDir}/knowledge_map.html`;
 			const mapData = this.mapData;
-			mapData.links = this.extractVaultLinks(mapData.points);
+			mapData.links = this.resolveLinksForPoints(mapData.points, mapData.links);
 			const standaloneHtml = HtmlMapGenerator.generate({
 				vaultName: this.app.vault.getName(),
 				initialStyle: this.settings.currentTheme,
 				mapData,
 				showTimeSlider: this.settings.showTimeSlider,
 				locale: resolveLocale(this.settings.locale),
+				initialViewMode: this.settings.defaultViewMode,
+				initialWikilinksVisible: this.settings.defaultShowWikilinks,
+				initialSearchCollapsed: this.settings.defaultSearchCollapsed,
+				initialHudHidden: this.settings.defaultHudHidden,
 			});
 			await this.app.vault.adapter.write(htmlPath, standaloneHtml);
 			return htmlPath;

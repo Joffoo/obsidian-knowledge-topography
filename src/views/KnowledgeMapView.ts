@@ -14,6 +14,13 @@ export class KnowledgeMapView extends ItemView {
 	private progressEl: HTMLElement;
 	private emptyEl: HTMLElement;
 	private mapHandle: RendererMountHandle | null = null;
+	private isOpen = false;
+	private hasRenderedInitial = false;
+	private isRenderingInitial = false;
+	private renderToken = 0;
+	private deferredRenderTimer: number | null = null;
+	private pendingLocatePath: string | null = null;
+	private pendingFocusSearch = false;
 
 	constructor(leaf: WorkspaceLeaf, plugin: KnowledgeMapPlugin) {
 		super(leaf);
@@ -34,6 +41,11 @@ export class KnowledgeMapView extends ItemView {
 
 	async onOpen(): Promise<void> {
 		this.plugin.cancelIdleRelease();
+		this.isOpen = true;
+		this.hasRenderedInitial = false;
+		this.isRenderingInitial = false;
+		this.renderToken++;
+		this.clearDeferredRenderTimer();
 		this.container = this.contentEl;
 		this.container.empty();
 		this.container.addClass("knowledge-map-container");
@@ -71,17 +83,94 @@ export class KnowledgeMapView extends ItemView {
 		});
 
 		this.emptyEl = this.container.createDiv({
-			cls: "knowledge-map-empty-state",
+			cls: "knowledge-map-empty-state km-hidden",
 		});
 		this.renderEmptyStateContent();
 
-		await this.checkAndRender();
+		this.registerEvent(
+			this.app.workspace.on("active-leaf-change", () => {
+				this.scheduleInitialRenderIfReady();
+			})
+		);
+		this.registerEvent(
+			this.app.workspace.on("layout-change", () => {
+				this.scheduleInitialRenderIfReady();
+			})
+		);
+
+		if (this.app.workspace.layoutReady === false) {
+			this.app.workspace.onLayoutReady(() => {
+				if (!this.isOpen) return;
+				this.scheduleInitialRenderIfReady();
+			});
+		} else {
+			this.scheduleInitialRenderIfReady();
+		}
+	}
+
+	onResize(): void {
+		this.scheduleInitialRenderIfReady();
 	}
 
 	async onClose(): Promise<void> {
+		this.isOpen = false;
+		this.renderToken++;
+		this.clearDeferredRenderTimer();
+		this.pendingLocatePath = null;
+		this.pendingFocusSearch = false;
 		this.disposeMap();
-		this.container.empty();
+		if (this.container) {
+			this.container.empty();
+		}
 		this.plugin.scheduleIdleRelease();
+	}
+
+	private clearDeferredRenderTimer(): void {
+		if (this.deferredRenderTimer !== null) {
+			window.clearTimeout(this.deferredRenderTimer);
+			this.deferredRenderTimer = null;
+		}
+	}
+
+	private isViewVisible(): boolean {
+		const target = this.contentEl ?? this.containerEl;
+		if (!target) return true;
+		const hasClientMetrics =
+			typeof target.clientWidth === "number" &&
+			typeof target.clientHeight === "number";
+		if (hasClientMetrics) {
+			if (target.clientWidth > 0 && target.clientHeight > 0) {
+				return true;
+			}
+			if (typeof target.getBoundingClientRect === "function") {
+				const rect = target.getBoundingClientRect();
+				return rect.width > 0 && rect.height > 0;
+			}
+			return false;
+		}
+		if (typeof target.getBoundingClientRect === "function") {
+			const rect = target.getBoundingClientRect();
+			return rect.width > 0 && rect.height > 0;
+		}
+		return true;
+	}
+
+	private scheduleInitialRenderIfReady(): void {
+		if (
+			!this.isOpen ||
+			this.hasRenderedInitial ||
+			this.isRenderingInitial ||
+			this.deferredRenderTimer !== null
+		) {
+			return;
+		}
+		if (this.app.workspace.layoutReady === false || !this.isViewVisible()) {
+			return;
+		}
+		this.deferredRenderTimer = window.setTimeout(() => {
+			this.deferredRenderTimer = null;
+			void this.checkAndRender();
+		}, 0);
 	}
 
 	private disposeMap(): void {
@@ -204,18 +293,32 @@ export class KnowledgeMapView extends ItemView {
 	}
 
 	private async checkAndRender(): Promise<void> {
-		await this.plugin.ensureMapStateLoaded();
-		const mapData = this.plugin.getMapData();
-		if (mapData) {
-			this.hideEmptyState();
-			await this.render();
-		} else if (!this.plugin.isGenerating) {
-			this.showEmptyState();
+		if (!this.isOpen || !this.isViewVisible()) return;
+		this.isRenderingInitial = true;
+		const token = ++this.renderToken;
+		try {
+			await this.plugin.ensureMapStateLoaded();
+			if (!this.isOpen || token !== this.renderToken) return;
+			const mapData = this.plugin.getMapData();
+			if (mapData) {
+				this.hideEmptyState();
+				await this.render(token);
+			} else if (!this.plugin.isGenerating) {
+				this.showEmptyState();
+			}
+			if (this.isOpen && token === this.renderToken) {
+				this.hasRenderedInitial = true;
+			}
+		} finally {
+			this.isRenderingInitial = false;
 		}
 	}
 
-	async render(): Promise<void> {
+	async render(expectedToken?: number): Promise<void> {
+		this.clearDeferredRenderTimer();
+		const token = expectedToken ?? ++this.renderToken;
 		await this.plugin.ensureMapStateLoaded();
+		if (!this.isOpen || token !== this.renderToken) return;
 		const mapData = this.plugin.getMapData();
 		if (!mapData) return;
 
@@ -228,7 +331,7 @@ export class KnowledgeMapView extends ItemView {
 					pt.ctime = Date.now();
 				}
 			}
-			mapData.links = this.plugin.extractVaultLinks(mapData.points);
+			mapData.links = this.plugin.resolveLinksForPoints(mapData.points, mapData.links);
 		}
 
 		const bootstrapData = HtmlMapGenerator.buildBootstrapData({
@@ -237,6 +340,10 @@ export class KnowledgeMapView extends ItemView {
 			mapData,
 			showTimeSlider: this.plugin.settings.showTimeSlider,
 			locale: this.plugin.settings.locale === "en" ? "en" : "zh",
+			initialViewMode: this.plugin.settings.defaultViewMode,
+			initialWikilinksVisible: this.plugin.settings.defaultShowWikilinks,
+			initialSearchCollapsed: this.plugin.settings.defaultSearchCollapsed,
+			initialHudHidden: this.plugin.settings.defaultHudHidden,
 		});
 
 		this.disposeMap();
@@ -252,12 +359,38 @@ export class KnowledgeMapView extends ItemView {
 					this.plugin.settings.currentTheme = styleKey;
 					void this.plugin.saveSettings();
 				},
+				onViewModeChange: (mode) => {
+					this.plugin.settings.defaultViewMode = mode;
+					void this.plugin.saveSettings();
+				},
+				onWikilinksChange: (visible) => {
+					this.plugin.settings.defaultShowWikilinks = visible;
+					void this.plugin.saveSettings();
+				},
+				onSearchCollapseChange: (collapsed) => {
+					this.plugin.settings.defaultSearchCollapsed = collapsed;
+					void this.plugin.saveSettings();
+				},
+				onHudVisibilityChange: (hidden) => {
+					this.plugin.settings.defaultHudHidden = hidden;
+					void this.plugin.saveSettings();
+				},
 				onSearchQuery: async (query: string) => {
 					return await this.plugin.searchTopography(query);
 				},
 			},
 			HtmlMapGenerator.getRendererCss()
 		);
+		this.hasRenderedInitial = true;
+		if (this.pendingLocatePath) {
+			const locatePath = this.pendingLocatePath;
+			this.pendingLocatePath = null;
+			this.mapHandle.locateNote(locatePath);
+		}
+		if (this.pendingFocusSearch) {
+			this.pendingFocusSearch = false;
+			this.mapHandle.focusSearch();
+		}
 	}
 
 	async openInBrowser(): Promise<void> {
@@ -277,13 +410,21 @@ export class KnowledgeMapView extends ItemView {
 	}
 
 	locateNote(path: string): boolean {
-		if (!this.mapHandle) return false;
+		if (!this.mapHandle) {
+			this.pendingLocatePath = path;
+			this.scheduleInitialRenderIfReady();
+			return false;
+		}
 		this.mapHandle.locateNote(path);
 		return true;
 	}
 
 	focusSearch(): boolean {
-		if (!this.mapHandle) return false;
+		if (!this.mapHandle) {
+			this.pendingFocusSearch = true;
+			this.scheduleInitialRenderIfReady();
+			return false;
+		}
 		this.mapHandle.focusSearch();
 		return true;
 	}

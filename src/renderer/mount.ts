@@ -234,6 +234,10 @@ export function decodeBootstrapData(
 		uniqueFolders: folders,
 		showTimeSlider: raw.ts === 1,
 		allLinks,
+		initialViewMode: raw.vm === "25d" ? "25d" : "2d",
+		initialWikilinksVisible: raw.wl === 1,
+		initialSearchCollapsed: raw.sc === 1,
+		initialHudHidden: raw.hh === 1,
 	};
 }
 
@@ -248,12 +252,27 @@ export function buildMapDomElements(doc: Document, data: RendererBootstrapData):
 		: Object.keys(data.themesData)[0];
 	const theme = data.themesData[styleKey];
 	const brandTitle = theme.brand_title_format.replace("{vault_name}", data.vaultName.toUpperCase());
-	const brandSubtitle = theme.brand_subtitle || "";
 	const searchPlaceholder = isZh ? "输入内容语义寻山..." : "Semantic search in topography...";
 	const searchBtnTitle = isZh ? "搜索" : "Search";
 	const clearBtnTitle = isZh ? "清空" : "Clear";
 	const toggleBtnTitle = isZh ? "展开/收起结果" : "Toggle results";
 	const wikilinksBtnTitle = isZh ? "显示双链网络" : "Show Wikilinks Network";
+	const initialSearchCollapsed = !!data.initialSearchCollapsed;
+	const initialHudHidden = !!data.initialHudHidden;
+	const searchCollapseTitle = isZh
+		? initialSearchCollapsed
+			? "展开搜索框"
+			: "收起搜索框"
+		: initialSearchCollapsed
+		? "Expand search"
+		: "Collapse search";
+	const hudVisibilityTitle = isZh
+		? initialHudHidden
+			? "显示浮层工具"
+			: "隐藏浮层工具"
+		: initialHudHidden
+		? "Show floating controls"
+		: "Hide floating controls";
 	const mode2dTitle = isZh ? "切换至 2D 等高线视角" : "Switch to 2D Contour View";
 	const mode3dTitle = isZh ? "切换至 3D 地形视角" : "Switch to 3D Terrain View";
 	const semanticNeighborsTitle = isZh ? "🧭 语义近邻" : "🧭 Semantic Neighbors";
@@ -265,13 +284,24 @@ export function buildMapDomElements(doc: Document, data: RendererBootstrapData):
 
 	const brandContainer = createEl(doc, "div", { id: "brand-container" });
 	brandContainer.appendChild(createEl(doc, "div", { id: "brand" }, brandTitle));
-	brandContainer.appendChild(createEl(doc, "div", { id: "brand-sub" }, brandSubtitle));
 	rootEls.push(brandContainer);
 
-	const searchCapsuleContainer = createEl(doc, "div", { id: "search-capsule-container" });
+	const searchCapsuleContainer = createEl(
+		doc,
+		"div",
+		initialSearchCollapsed
+			? { id: "search-capsule-container", class: "is-minimized" }
+			: { id: "search-capsule-container" }
+	);
 	const searchCapsule = createEl(doc, "div", { id: "search-capsule" });
-	const searchIcon = createEl(doc, "span", { class: "search-icon" });
-	searchIcon.appendChild(
+	const searchCollapseBtn = createEl(doc, "button", {
+		type: "button",
+		id: "search-collapse-btn",
+		class: "search-icon search-collapse-btn",
+		"aria-expanded": initialSearchCollapsed ? "false" : "true",
+		title: searchCollapseTitle,
+	});
+	searchCollapseBtn.appendChild(
 		createSvgIcon(
 			doc,
 			13,
@@ -350,7 +380,7 @@ export function buildMapDomElements(doc: Document, data: RendererBootstrapData):
 			[{ tag: "polyline", attrs: { points: "18 15 12 9 6 15" } }]
 		)
 	);
-	searchCapsule.append(searchIcon, searchInput, searchClearBtn, searchSubmitBtn, searchToggleBtn);
+	searchCapsule.append(searchCollapseBtn, searchInput, searchClearBtn, searchSubmitBtn, searchToggleBtn);
 	const searchResultsPanel = createEl(doc, "div", { id: "search-results-panel" });
 	searchResultsPanel.appendChild(createEl(doc, "div", { id: "search-status-bar", class: "is-hidden" }));
 	searchResultsPanel.appendChild(createEl(doc, "div", { id: "search-results-list" }));
@@ -373,6 +403,7 @@ export function buildMapDomElements(doc: Document, data: RendererBootstrapData):
 	const wikilinksBtn = createEl(doc, "button", {
 		id: "wikilinks-toggle-btn",
 		class: "capsule-btn",
+		"aria-pressed": data.initialWikilinksVisible ? "true" : "false",
 		title: wikilinksBtnTitle,
 	});
 	wikilinksBtn.appendChild(
@@ -401,6 +432,34 @@ export function buildMapDomElements(doc: Document, data: RendererBootstrapData):
 		)
 	);
 	styleSwitcherCapsule.appendChild(wikilinksBtn);
+	const hudVisibilityBtn = createEl(doc, "button", {
+		type: "button",
+		id: "hud-visibility-btn",
+		class: "capsule-btn",
+		"aria-pressed": initialHudHidden ? "true" : "false",
+		title: hudVisibilityTitle,
+	});
+	hudVisibilityBtn.appendChild(
+		createSvgIcon(
+			doc,
+			13,
+			13,
+			"0 0 24 24",
+			{
+				fill: "none",
+				stroke: "currentColor",
+				"stroke-width": "2.1",
+				"stroke-linecap": "round",
+				"stroke-linejoin": "round",
+			},
+			[
+				{ tag: "path", attrs: { d: "M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" } },
+				{ tag: "circle", attrs: { cx: "12", cy: "12", r: "3" } },
+				{ tag: "line", attrs: { class: "hud-eye-slash", x1: "2", y1: "2", x2: "22", y2: "22" } },
+			]
+		)
+	);
+	styleSwitcherCapsule.appendChild(hudVisibilityBtn);
 	styleSwitcherCapsule.appendChild(createEl(doc, "div", { class: "capsule-divider" }));
 
 	const viewModeToggle = createEl(doc, "div", {
@@ -719,7 +778,8 @@ export function mountKnowledgeMapInShadow(
 
 	hostEl.setAttribute("data-theme", theme.id);
 	hostEl.setAttribute("data-dark", theme.is_dark ? "true" : "false");
-	hostEl.setAttribute("data-view-mode", "2d");
+	hostEl.setAttribute("data-view-mode", data.initialViewMode === "25d" ? "25d" : "2d");
+	hostEl.setAttribute("data-hud-hidden", data.initialHudHidden ? "true" : "false");
 	for (const [k, v] of Object.entries(vars)) {
 		hostEl.style.setProperty(k, v);
 	}

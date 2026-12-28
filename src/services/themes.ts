@@ -39,7 +39,6 @@ export const THEMES: Record<string, ThemeConfig> = {
 		peakMarkers: ["甲", "乙", "丙", "丁", "戊", "己", "庚", "辛", "壬", "癸"],
 		peakBadgeType: "stamp",
 		brandTitleFormat: "{vault_name} · 知识千里江山图",
-		brandSubtitle: "高维语义叠嶂 · 文人界画图卷",
 		htmlCustomCss: `
 			#brand {
 				letter-spacing: 7px;
@@ -90,7 +89,6 @@ export const THEMES: Record<string, ThemeConfig> = {
 		],
 		peakBadgeType: "crosshair",
 		brandTitleFormat: "{vault_name} // SYSTEM SCHEMATIC",
-		brandSubtitle: "TOPOLOGICAL DENSITY MAP · SPECIFICATION V2.0",
 		htmlCustomCss: `
 			body::before {
 				content: "";
@@ -154,7 +152,6 @@ export const THEMES: Record<string, ThemeConfig> = {
 		],
 		peakBadgeType: "star",
 		brandTitleFormat: "{vault_name} // CELESTIAL DEEP FIELD",
-		brandSubtitle: "INTERSTELLAR SEMANTIC NEBULA SURVEY",
 		htmlCustomCss: `
 			#brand {
 				letter-spacing: 6px;
@@ -205,7 +202,6 @@ export const THEMES: Record<string, ThemeConfig> = {
 		peakMarkers: ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10"],
 		peakBadgeType: "swiss_box",
 		brandTitleFormat: "{vault_name} · KARTOGRAPHIE",
-		brandSubtitle: "INTERNATIONALE TYPOGRAFIE & ORDNUNG",
 		htmlCustomCss: `
 			#brand {
 				letter-spacing: 5px;
@@ -215,9 +211,6 @@ export const THEMES: Record<string, ThemeConfig> = {
 				border-left: 3px solid #E60000;
 				padding-left: 12px;
 				opacity: 0.94;
-			}
-			#brand-sub {
-				padding-left: 15px;
 			}
 		`,
 		isDark: false,
@@ -259,7 +252,6 @@ export const THEMES: Record<string, ThemeConfig> = {
 		peakMarkers: ["壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖", "拾"],
 		peakBadgeType: "zen_circle",
 		brandTitleFormat: "{vault_name} · 知識の庭園",
-		brandSubtitle: "ZEN GARDEN TOPOGRAPHY · 苔庭地勢図",
 		htmlCustomCss: `
 			#brand {
 				letter-spacing: 7px;
@@ -309,7 +301,6 @@ export const THEMES: Record<string, ThemeConfig> = {
 		peakMarkers: ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"],
 		peakBadgeType: "roman_circle",
 		brandTitleFormat: "{vault_name} CARTOGRAPHY",
-		brandSubtitle: "RENAISSANCE CODEX & TOPOLOGY",
 		htmlCustomCss: `
 			#brand {
 				letter-spacing: 8px;
@@ -357,7 +348,6 @@ export const THEMES: Record<string, ThemeConfig> = {
 		peakMarkers: ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10"],
 		peakBadgeType: "hud_dot",
 		brandTitleFormat: "{vault_name} CONTOUR",
-		brandSubtitle: "SYNTHETIC RADAR & DENSITY ATLAS",
 		htmlCustomCss: `
 			#brand {
 				letter-spacing: 10px;

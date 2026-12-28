@@ -44,6 +44,7 @@ export interface Map3dOptions {
 	host: KmHostApi;
 	onRegisterPeakProjector: (fn: ((visFlags: boolean[]) => ProjectedPeakAnchor[] | null) | null) => void;
 	onRegisterPeakFocuser: (fn: ((clusterIdx: number) => void) | null) => void;
+	onModeChange?: (mode: "2d" | "25d") => void;
 }
 
 function getById<T extends Element = HTMLElement>(root: ParentNode, id: string): T | null {
@@ -73,7 +74,7 @@ function colorToFloat4(css: string | undefined, alphaScale = 1): [number, number
 }
 
 export function createMap3dController(options: Map3dOptions): Km3dApi {
-	const { root, hostEl, runtime, host, onRegisterPeakProjector, onRegisterPeakFocuser } = options;
+	const { root, hostEl, runtime, host, onRegisterPeakProjector, onRegisterPeakFocuser, onModeChange } = options;
 	const {
 		data,
 		normalizePath,
@@ -1021,22 +1022,39 @@ export function createMap3dController(options: Map3dOptions): Km3dApi {
 		refreshScene();
 	}
 
-	function enter25D(): void {
-		if (isActive) return;
-		cancelAnim();
+	function initRenderer(): boolean {
 		plot3dEl = getById<HTMLElement>(root, "map-plot-3d");
 		const plot2dEl = getById<HTMLElement>(root, "map-plot");
-		if (!plot3dEl || !plot2dEl) return;
-
-		let nextRenderer: WebGL3DRenderer;
+		if (!plot3dEl || !plot2dEl) return false;
+		if (renderer) return true;
 		try {
-			nextRenderer = renderer || new WebGL3DRenderer(plot3dEl, gridBounds, SURF_SIZE, XY_RATIO);
+			renderer = new WebGL3DRenderer(plot3dEl, gridBounds, SURF_SIZE, XY_RATIO);
+			return true;
 		} catch (err) {
 			console.warn("[Knowledge Topography] WebGL 3D unavailable:", err);
+			return false;
+		}
+	}
+
+	function enter25D(enterOptions?: { immediate?: boolean; silent?: boolean }): void {
+		if (isActive) return;
+		cancelAnim();
+		if (!initRenderer() || !renderer || !plot3dEl) {
+			isActive = false;
+			setModeButtons("2d");
+			const plot2dFallback = getById<HTMLElement>(root, "map-plot");
+			if (plot2dFallback) plot2dFallback.classList.remove("is-dimmed");
+			if (plot3dEl) plot3dEl.classList.remove("is-active");
 			return;
 		}
-		renderer = nextRenderer;
+		const plot2dEl = getById<HTMLElement>(root, "map-plot");
+		if (!plot2dEl) return;
+
+		const immediate = !!enterOptions?.immediate;
+		const silent = !!enterOptions?.silent;
+
 		isActive = true;
+		isTransitioning = false;
 		host.hideNodeHoverCard();
 		const arcs = getById<SVGElement>(root, "km-hover-arcs");
 		if (arcs) arcs.innerHTML = "";
@@ -1045,6 +1063,34 @@ export function createMap3dController(options: Map3dOptions): Km3dApi {
 		activeSurfaceGrid = prepareSurfaceGrid(host.getCurrentDensityGrid());
 
 		renderer.resize();
+
+		if (immediate) {
+			camState.azimuth = DEFAULT_AZ;
+			camState.elevation = DEFAULT_EL;
+			camState.distance = DEFAULT_DIST;
+			camState.zRatio = DEFAULT_Z_RATIO;
+			camState.center = { x: 0, y: 0, z: 0 };
+			camState.aspectStretch = 1;
+			camState.pointScale = 1;
+
+			renderer.updateHeightfield(activeSurfaceGrid);
+			renderer.updateTheme(host.getCurrentTheme());
+			rebuildSceneGeometry();
+			plot3dEl.classList.add("is-active");
+			plot2dEl.classList.add("is-dimmed");
+			bind3DListeners();
+			onRegisterPeakProjector(project3DPeakAnchors);
+			onRegisterPeakFocuser(focusPeak);
+			applyCameraImmediate(true);
+			if (!silent) {
+				onModeChange?.("25d");
+			}
+			return;
+		}
+
+		if (!silent) {
+			onModeChange?.("25d");
+		}
 		const vp = renderer.getViewportSize();
 		const aspect = vp.width / Math.max(vp.height, 1);
 		const range2d = host.get2DRange();
@@ -1106,12 +1152,16 @@ export function createMap3dController(options: Map3dOptions): Km3dApi {
 		});
 	}
 
-	function exit25D(): void {
+	function exit25D(exitOptions?: { silent?: boolean }): void {
 		if (!isActive || !renderer) return;
+		const silent = !!exitOptions?.silent;
 		externalHoverPath = null;
 		clear3DHover();
 		const plot2dEl = getById<HTMLElement>(root, "map-plot");
 		setModeButtons("2d");
+		if (!silent) {
+			onModeChange?.("2d");
+		}
 		const vp = renderer.getViewportSize();
 		const targetCenterData = sceneCenterToData(camState.center.x, camState.center.y);
 		const bSpan = gridBounds[1] - gridBounds[0] || 1;

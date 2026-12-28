@@ -10,6 +10,10 @@ export interface HtmlGeneratorOptions {
 	mapData: MapData;
 	showTimeSlider?: boolean;
 	locale?: "zh" | "en";
+	initialViewMode?: "2d" | "25d";
+	initialWikilinksVisible?: boolean;
+	initialSearchCollapsed?: boolean;
+	initialHudHidden?: boolean;
 }
 
 function escapeHtml(value: string): string {
@@ -81,6 +85,10 @@ export class HtmlMapGenerator {
 		const { vaultName, initialStyle, mapData } = options;
 		const showTimeSlider = options.showTimeSlider !== false;
 		const isZh = options.locale !== "en";
+		const viewMode = options.initialViewMode === "25d" ? "25d" : "2d";
+		const showWikilinks = options.initialWikilinksVisible === true;
+		const searchCollapsed = options.initialSearchCollapsed === true;
+		const hudHidden = options.initialHudHidden === true;
 		const styleKey = THEMES[initialStyle] ? initialStyle : "shanshui";
 
 		const runtimeThemes: CompactBootstrapData["th"] = {};
@@ -119,7 +127,6 @@ export class HtmlMapGenerator {
 				peak_markers: v.peakMarkers,
 				peak_badge_type: v.peakBadgeType,
 				brand_title_format: v.brandTitleFormat,
-				brand_subtitle: v.brandSubtitle,
 				html_custom_css: v.htmlCustomCss,
 			};
 		}
@@ -179,6 +186,10 @@ export class HtmlMapGenerator {
 			cl: clusters,
 			pt: pts,
 			lk: links,
+			vm: viewMode,
+			wl: showWikilinks ? 1 : 0,
+			sc: searchCollapsed ? 1 : 0,
+			hh: hudHidden ? 1 : 0,
 		};
 	}
 
@@ -187,6 +198,8 @@ export class HtmlMapGenerator {
 		const styleKey = THEMES[initialStyle] ? initialStyle : "shanshui";
 		const theme = getTheme(styleKey);
 		const isDark = theme.isDark;
+		const viewMode = options.initialViewMode === "25d" ? "25d" : "2d";
+		const hudHidden = options.initialHudHidden === true ? "true" : "false";
 		const rootVarsCss = buildRootVarsCss(theme);
 		const customCss = theme.htmlCustomCss.replace(/body::before/g, ":host::before, body::before");
 		const bootstrapPayload = HtmlMapGenerator.buildBootstrapData(options);
@@ -201,7 +214,7 @@ export class HtmlMapGenerator {
 <style>:host,:root{${rootVarsCss}}${RENDERER_CSS}</style>
 <style id="theme-custom-style">${customCss}</style>
 </head>
-<body data-theme="${styleKey}" data-dark="${isDark ? "true" : "false"}">
+<body data-theme="${styleKey}" data-dark="${isDark ? "true" : "false"}" data-view-mode="${viewMode}" data-hud-hidden="${hudHidden}">
 <script>window.__KM_BOOTSTRAP__=${safeJsonForScript(bootstrapPayload)};</script>
 <script>${escapedRendererJs}</script>
 </body>

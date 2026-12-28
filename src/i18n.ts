@@ -84,6 +84,16 @@ export const STRINGS = {
 		time_slider_toggle_desc: "在顶部展示时间轴，回放笔记生成历程。",
 		time_field_name: "日期属性",
 		time_field_desc: "填 date 等属性名，留空直接按创建时间。",
+		default_view_mode_name: "默认视角",
+		default_view_mode_desc: "打开地图时默认进入 2D 等高线或 3D 地形视角。",
+		opt_view_2d: "2D 等高线",
+		opt_view_25d: "3D 地形",
+		default_wikilinks_name: "默认显示双链网络",
+		default_wikilinks_desc: "打开地图时默认显示笔记之间的双链连线。",
+		default_search_collapsed_name: "默认收起搜索框",
+		default_search_collapsed_desc: "打开地图时将语义搜索框收起为图标按钮。",
+		default_hud_hidden_name: "默认隐藏浮层工具",
+		default_hud_hidden_desc: "打开地图时默认隐藏浮动控件，仅保留右上角恢复按钮。",
 
 		// Section 5
 		sec_data: "缓存数据",
@@ -228,6 +238,16 @@ export const STRINGS = {
 		time_slider_toggle_desc: "Show interactive timeline slider at top.",
 		time_field_name: "Date Property",
 		time_field_desc: "Frontmatter key (e.g. date). Empty = file creation time.",
+		default_view_mode_name: "Default View Mode",
+		default_view_mode_desc: "Choose whether the map opens in 2D contour or 3D terrain mode.",
+		opt_view_2d: "2D Contour",
+		opt_view_25d: "3D Terrain",
+		default_wikilinks_name: "Default Show Wikilinks",
+		default_wikilinks_desc: "Show the wikilink network overlay by default when opening the map.",
+		default_search_collapsed_name: "Default Collapse Search Box",
+		default_search_collapsed_desc: "Minimize the semantic search capsule to an icon button on open.",
+		default_hud_hidden_name: "Default Hide Floating Controls",
+		default_hud_hidden_desc: "Hide floating HUD widgets on open, keeping only the top-right restore toggle.",
 
 		// Section 5
 		sec_data: "Cached Data",

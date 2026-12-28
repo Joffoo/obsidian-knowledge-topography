@@ -4,6 +4,8 @@ export type EmbeddingStrategy = "single-pass" | "section-pooling";
 
 export type LocaleMode = "auto" | "zh" | "en";
 
+export type ViewMode = "2d" | "25d";
+
 export type CachePrecision = "int8" | "float16";
 
 export interface KnowledgeMapSettings {
@@ -25,6 +27,10 @@ export interface KnowledgeMapSettings {
 	showTimeSlider: boolean;
 	timeFrontmatterKey: string;
 	cachePrecision: CachePrecision;
+	defaultViewMode: ViewMode;
+	defaultShowWikilinks: boolean;
+	defaultSearchCollapsed: boolean;
+	defaultHudHidden: boolean;
 }
 
 export const DEFAULT_SETTINGS: KnowledgeMapSettings = {
@@ -46,6 +52,10 @@ export const DEFAULT_SETTINGS: KnowledgeMapSettings = {
 	showTimeSlider: true,
 	timeFrontmatterKey: "date",
 	cachePrecision: "int8",
+	defaultViewMode: "2d",
+	defaultShowWikilinks: false,
+	defaultSearchCollapsed: false,
+	defaultHudHidden: false,
 };
 
 export interface EmbeddingSegment {
@@ -145,7 +155,6 @@ export interface ThemeConfig {
 	peakMarkers: string[];
 	peakBadgeType: "stamp" | "crosshair" | "star" | "swiss_box" | "zen_circle" | "roman_circle" | "hud_dot";
 	brandTitleFormat: string;
-	brandSubtitle: string;
 	htmlCustomCss: string;
 	hasGridPattern?: boolean;
 	isDark: boolean;
