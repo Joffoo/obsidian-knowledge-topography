@@ -1585,13 +1585,13 @@ body[data-hud-hidden="true"] #style-switcher-capsule > :not(#hud-visibility-btn)
     display: none;
 }
 :host([data-hud-hidden="true"]) #style-switcher-capsule,
-body[data-hud-hidden="true"]) #style-switcher-capsule,
+body[data-hud-hidden="true"] #style-switcher-capsule,
 [data-hud-hidden="true"] #style-switcher-capsule {
     padding: 4px;
     gap: 0;
 }
 :host([data-hud-hidden="true"]) #style-switcher-capsule.is-minimized #hud-visibility-btn,
-body[data-hud-hidden="true"]) #style-switcher-capsule.is-minimized #hud-visibility-btn,
+body[data-hud-hidden="true"] #style-switcher-capsule.is-minimized #hud-visibility-btn,
 [data-hud-hidden="true"] #style-switcher-capsule.is-minimized #hud-visibility-btn {
     display: inline-flex;
     width: 100%;

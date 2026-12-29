@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import esbuild from "esbuild";
 import ts from "typescript";
 
 const repoRoot = process.cwd();
@@ -252,4 +253,23 @@ test("src/settings.ts implements getSettingDefinitions and avoids deprecated cal
 	const forbidden = [".setDynamicTooltip(", ".setWarning(", "this.display("];
 	const found = forbidden.filter((token) => settingsText.includes(token));
 	assert.deepEqual(found, [], `Unexpected deprecated settings API usage:\n${found.join("\n")}`);
+});
+
+test("shipped CSS files parse without esbuild syntax warnings or errors", async () => {
+	const cssFiles = ["src/renderer/styles.css", "styles.css"];
+	const issues = [];
+	for (const relPath of cssFiles) {
+		const result = await esbuild.build({
+			entryPoints: [path.join(repoRoot, relPath)],
+			bundle: true,
+			write: false,
+			logLevel: "silent",
+		});
+		for (const item of [...result.errors, ...result.warnings]) {
+			const line = item.location?.line ?? 0;
+			const column = item.location?.column ?? 0;
+			issues.push(`${relPath}:${line}:${column}: ${item.text}`);
+		}
+	}
+	assert.deepEqual(issues, [], `Unexpected CSS syntax issues:\n${issues.join("\n")}`);
 });

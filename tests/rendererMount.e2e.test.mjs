@@ -298,6 +298,15 @@ before(async () => {
 		showTimeSlider: true,
 		locale: "zh",
 	});
+	const standaloneMinimizedHudHiddenHtml = HtmlMapGenerator.generate({
+		vaultName: "TestVault",
+		initialStyle: "shanshui",
+		mapData,
+		showTimeSlider: true,
+		locale: "zh",
+		initialHudHidden: true,
+		initialToolbarCollapsed: true,
+	});
 	const bootstrapJson = JSON.stringify(
 		HtmlMapGenerator.buildBootstrapData({
 			vaultName: "ShadowVault",
@@ -315,6 +324,8 @@ before(async () => {
 			res.end(shadowHtml);
 		} else if (req.url === "/factory-standalone") {
 			res.end(factoryStandaloneHtml);
+		} else if (req.url === "/standalone-minimized-hud-hidden") {
+			res.end(standaloneMinimizedHudHiddenHtml);
 		} else {
 			res.end(standaloneHtml);
 		}
@@ -1089,12 +1100,19 @@ test("hud-visibility-btn hides and restores floating HUD controls while remainin
 
 		btn.click();
 		const btnRect = btn.getBoundingClientRect();
+		const capsuleStyle = getComputedStyle(root.getElementById("style-switcher-capsule"));
 		const hidden = {
 			hudHiddenAttr: host.getAttribute("data-hud-hidden"),
 			pressed: btn.getAttribute("aria-pressed"),
 			btnDisplay: getComputedStyle(btn).display,
 			btnWidth: btnRect.width,
 			btnHeight: btnRect.height,
+			capsulePaddingTop: capsuleStyle.paddingTop,
+			capsulePaddingRight: capsuleStyle.paddingRight,
+			capsulePaddingBottom: capsuleStyle.paddingBottom,
+			capsulePaddingLeft: capsuleStyle.paddingLeft,
+			capsuleColumnGap: capsuleStyle.columnGap,
+			capsuleRowGap: capsuleStyle.rowGap,
 			displays: readDisplays(),
 		};
 
@@ -1116,6 +1134,12 @@ test("hud-visibility-btn hides and restores floating HUD controls while remainin
 	assert.equal(shadowRes.hidden.pressed, "true");
 	assert.notEqual(shadowRes.hidden.btnDisplay, "none");
 	assert.ok(shadowRes.hidden.btnWidth > 0 && shadowRes.hidden.btnHeight > 0);
+	assert.equal(shadowRes.hidden.capsulePaddingTop, "4px");
+	assert.equal(shadowRes.hidden.capsulePaddingRight, "4px");
+	assert.equal(shadowRes.hidden.capsulePaddingBottom, "4px");
+	assert.equal(shadowRes.hidden.capsulePaddingLeft, "4px");
+	assert.equal(shadowRes.hidden.capsuleColumnGap, "0px");
+	assert.equal(shadowRes.hidden.capsuleRowGap, "0px");
 	for (const [id, disp] of Object.entries(shadowRes.hidden.displays)) {
 		assert.equal(disp, "none", `shadow #${id} should be hidden when data-hud-hidden="true"`);
 	}
@@ -1130,6 +1154,12 @@ test("hud-visibility-btn hides and restores floating HUD controls while remainin
 	assert.equal(standaloneRes.hidden.hudHiddenAttr, "true");
 	assert.equal(standaloneRes.hidden.pressed, "true");
 	assert.notEqual(standaloneRes.hidden.btnDisplay, "none");
+	assert.equal(standaloneRes.hidden.capsulePaddingTop, "4px");
+	assert.equal(standaloneRes.hidden.capsulePaddingRight, "4px");
+	assert.equal(standaloneRes.hidden.capsulePaddingBottom, "4px");
+	assert.equal(standaloneRes.hidden.capsulePaddingLeft, "4px");
+	assert.equal(standaloneRes.hidden.capsuleColumnGap, "0px");
+	assert.equal(standaloneRes.hidden.capsuleRowGap, "0px");
 	for (const [id, disp] of Object.entries(standaloneRes.hidden.displays)) {
 		assert.equal(disp, "none", `standalone #${id} should be hidden when data-hud-hidden="true"`);
 	}
@@ -1493,6 +1523,94 @@ test("bootstrap cam restores zoomed 3D camera on mount and wheel zoom emits pers
 	assert.equal(outcome.secondState.azimuthDeg, outcome.zoomedState.azimuthDeg);
 	assert.equal(outcome.secondState.elevationDeg, outcome.zoomedState.elevationDeg);
 	assert.deepEqual(outcome.secondState.center, outcome.zoomedState.center);
+
+	assert.deepEqual(consoleErrors, []);
+	assert.deepEqual(pageErrors, []);
+});
+
+test("minimized toolbar with hidden HUD keeps hud-visibility-btn visible and clickable", async (t) => {
+	if (!edgePath) {
+		t.skip("msedge.exe not found");
+		return;
+	}
+
+	await loadPage("/shadow");
+	const shadowOutcome = await cdp.evaluate(`(() => {
+		const bootHost = document.createElement("div");
+		bootHost.style.width = "1024px";
+		bootHost.style.height = "720px";
+		document.body.appendChild(bootHost);
+
+		const handle = window.__KM_MOUNT_IN_SHADOW__(
+			bootHost,
+			{ ...window.__kmShadowBootstrap, tc: 1, hh: 1 },
+			{},
+			window.__kmRendererCss
+		);
+		const sr = bootHost.shadowRoot;
+		const capsule = sr.getElementById("style-switcher-capsule");
+		const hudBtn = sr.getElementById("hud-visibility-btn");
+		const collapseBtn = sr.getElementById("style-capsule-collapse-btn");
+		const hudBtnRect = hudBtn.getBoundingClientRect();
+		const before = {
+			hudHiddenAttr: bootHost.getAttribute("data-hud-hidden"),
+			minimized: capsule.classList.contains("is-minimized"),
+			btnDisplay: getComputedStyle(hudBtn).display,
+			btnWidth: hudBtnRect.width,
+			btnHeight: hudBtnRect.height,
+		};
+
+		hudBtn.click();
+		const collapseRect = collapseBtn.getBoundingClientRect();
+		const after = {
+			hudHiddenAttr: bootHost.getAttribute("data-hud-hidden"),
+			collapseWidth: collapseRect.width,
+			collapseHeight: collapseRect.height,
+		};
+
+		handle.dispose();
+		bootHost.remove();
+		return { before, after };
+	})()`);
+
+	assert.equal(shadowOutcome.before.hudHiddenAttr, "true");
+	assert.equal(shadowOutcome.before.minimized, true);
+	assert.equal(shadowOutcome.before.btnDisplay, "flex");
+	assert.ok(shadowOutcome.before.btnWidth > 0 && shadowOutcome.before.btnHeight > 0);
+	assert.equal(shadowOutcome.after.hudHiddenAttr, "false");
+	assert.ok(shadowOutcome.after.collapseWidth > 0 && shadowOutcome.after.collapseHeight > 0);
+
+	await loadPage("/standalone-minimized-hud-hidden");
+	const standaloneOutcome = await cdp.evaluate(`(() => {
+		const capsule = document.getElementById("style-switcher-capsule");
+		const hudBtn = document.getElementById("hud-visibility-btn");
+		const collapseBtn = document.getElementById("style-capsule-collapse-btn");
+		const hudBtnRect = hudBtn.getBoundingClientRect();
+		const before = {
+			hudHiddenAttr: document.body.getAttribute("data-hud-hidden"),
+			minimized: capsule.classList.contains("is-minimized"),
+			btnDisplay: getComputedStyle(hudBtn).display,
+			btnWidth: hudBtnRect.width,
+			btnHeight: hudBtnRect.height,
+		};
+
+		hudBtn.click();
+		const collapseRect = collapseBtn.getBoundingClientRect();
+		const after = {
+			hudHiddenAttr: document.body.getAttribute("data-hud-hidden"),
+			collapseWidth: collapseRect.width,
+			collapseHeight: collapseRect.height,
+		};
+
+		return { before, after };
+	})()`);
+
+	assert.equal(standaloneOutcome.before.hudHiddenAttr, "true");
+	assert.equal(standaloneOutcome.before.minimized, true);
+	assert.equal(standaloneOutcome.before.btnDisplay, "flex");
+	assert.ok(standaloneOutcome.before.btnWidth > 0 && standaloneOutcome.before.btnHeight > 0);
+	assert.equal(standaloneOutcome.after.hudHiddenAttr, "false");
+	assert.ok(standaloneOutcome.after.collapseWidth > 0 && standaloneOutcome.after.collapseHeight > 0);
 
 	assert.deepEqual(consoleErrors, []);
 	assert.deepEqual(pageErrors, []);
