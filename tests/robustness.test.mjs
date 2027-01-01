@@ -190,7 +190,7 @@ before(async () => {
 		entryPath,
 		`
 import { TFile } from "obsidian";
-import PluginDefault, { serializeMapStateV2, deserializeMapState } from ${JSON.stringify(path.join(repoRoot, "src/main.ts"))};
+import PluginDefault, { serializeMapStateV2, deserializeMapState, hasReusableClusterNames } from ${JSON.stringify(path.join(repoRoot, "src/main.ts"))};
 import { VaultIndexer, resolveNoteTimestamp, EMBEDDING_PASSAGE_VERSION, buildNoteEmbeddingPayload } from ${JSON.stringify(path.join(repoRoot, "src/services/indexer.ts"))};
 import { EmbeddingCacheManager, buildEmbeddingProfileKey } from ${JSON.stringify(path.join(repoRoot, "src/services/cache.ts"))};
 import { EmbeddingService, DEFAULT_LOCAL_MAX_SEQ_LEN } from ${JSON.stringify(path.join(repoRoot, "src/services/embedding.ts"))};
@@ -202,6 +202,7 @@ export {
 	PluginDefault,
 	serializeMapStateV2,
 	deserializeMapState,
+	hasReusableClusterNames,
 	VaultIndexer,
 	resolveNoteTimestamp,
 	EMBEDDING_PASSAGE_VERSION,
@@ -1266,4 +1267,207 @@ test("buildEmbeddingProfileKey versions passage strategy, maxCharsPerNote, and l
 	assert.equal(persistedSingleIdx.profileKey, apiKeySingle1200);
 
 	plugin.onunload();
+});
+
+test("hasReusableClusterNames distinguishes placeholder names from real summit names", () => {
+	assert.equal(mod.hasReusableClusterNames([]), false);
+	assert.equal(
+		mod.hasReusableClusterNames([
+			{ id: 0, x: 0.2, y: 0.2, density: 1, domain: "", badge: "1", notes: [] },
+		]),
+		false
+	);
+	assert.equal(
+		mod.hasReusableClusterNames([
+			{ id: 0, x: 0.2, y: 0.2, density: 1, domain: "   ", badge: "1", notes: [] },
+		]),
+		false
+	);
+	assert.equal(
+		mod.hasReusableClusterNames([
+			{ id: 0, x: 0.2, y: 0.2, density: 1, domain: "领域 1", badge: "1", notes: [] },
+		]),
+		false
+	);
+	assert.equal(
+		mod.hasReusableClusterNames([
+			{ id: 0, x: 0.2, y: 0.2, density: 1, domain: "系统设计", badge: "1", notes: [] },
+			{ id: 1, x: 0.8, y: 0.8, density: 1, domain: "Peak 2", badge: "2", notes: [] },
+		]),
+		false
+	);
+	assert.equal(
+		mod.hasReusableClusterNames([
+			{ id: 0, x: 0.2, y: 0.2, density: 1, domain: "系统设计", badge: "1", notes: [] },
+			{ id: 1, x: 0.8, y: 0.8, density: 1, domain: "Coffee Craft", badge: "2", notes: [] },
+		]),
+		true
+	);
+});
+
+test("incremental generateMap reuses summit names and skips LLM/unchanged reads, while full rebuild and placeholder names invoke LLM", async () => {
+	noticeMessages.length = 0;
+
+	const initialNotes = [
+		["Notes/arch1.md", "System architecture microservices load balancing"],
+		["Notes/arch2.md", "Distributed consensus Raft and Paxos notes"],
+		["Notes/arch3.md", "Event driven architecture and message queues"],
+		["Notes/arch4.md", "Database sharding replication and indexing"],
+		["Notes/know1.md", "Knowledge graph ontology and semantic linking"],
+		["Notes/know2.md", "Zettelkasten evergreen note taking workflow"],
+		["Notes/know3.md", "Information retrieval BM25 and dense vectors"],
+		["Notes/know4.md", "Cognitive mapping and concept clustering"],
+	];
+
+	const files = initialNotes.map(([p], idx) =>
+		makeTFile(p, { stat: { ctime: 1700000000000 + idx * 1000, mtime: 1700000001000 + idx * 1000, size: 120 } })
+	);
+	const contents = new Map(initialNotes);
+	const readPaths = [];
+	const adapter = createMemoryAdapter();
+	const app = makeApp({
+		files,
+		contents,
+		adapter,
+		readFn: async (file) => {
+			readPaths.push(file.path);
+			if (!contents.has(file.path)) {
+				const err = new Error(`ENOENT: no such file or directory, open '${file.path}'`);
+				err.code = "ENOENT";
+				throw err;
+			}
+			return contents.get(file.path);
+		},
+	});
+	app.vault.getAbstractFileByPath = (p) => files.find((f) => f.path === p) ?? null;
+
+	const plugin = new mod.PluginDefault(app, {
+		dir: "plugin",
+		id: "knowledge-topography",
+		name: "Knowledge Topography",
+		version: "0.2.5",
+	});
+	plugin.loadData = async () => ({
+		...mod.DEFAULT_SETTINGS,
+		locale: "zh",
+		embeddingMode: "openai-api",
+		apiBaseUrl: "https://example.invalid/v1",
+		apiKey: "test-key",
+		embeddingModelName: "embed-model",
+		llmBaseUrl: "https://example.invalid/v1",
+		llmApiKey: "test-llm-key",
+		llmModelName: "test-llm",
+	});
+	await plugin.onload();
+
+	const deterministicVec = (txt) => {
+		const isArch = txt.includes("arch") || txt.includes("System") || txt.includes("Distributed") || txt.includes("Event") || txt.includes("Database");
+		if (isArch) {
+			return [0.95, 0.05, 0.1, 0.1];
+		}
+		return [0.05, 0.95, 0.1, 0.1];
+	};
+
+	plugin.embeddingService = new mod.EmbeddingService(app, plugin.settings, {
+		requestTimeoutMs: 2000,
+		backoffBaseMs: 5,
+		requestUrlFn: async (params) => {
+			const payload = JSON.parse(params.body);
+			return {
+				status: 200,
+				text: "",
+				headers: {},
+				json: {
+					data: payload.input.map((inp, index) => ({
+						index,
+						embedding: deterministicVec(inp),
+					})),
+				},
+			};
+		},
+	});
+
+	let llmCalls = 0;
+	let llmDomainPool = ["系统架构", "知识工程", "数据拓扑", "语义检索"];
+	plugin.llmSynthesizer.synthesizeDomains = async (clusterSamples) => {
+		llmCalls += 1;
+		const domains = new Map();
+		clusterSamples.forEach((sample, idx) => {
+			domains.set(sample.clusterId, llmDomainPool[idx % llmDomainPool.length]);
+		});
+		return {
+			domains,
+			source: "llm",
+			model: "test-llm",
+			usedStreaming: false,
+			isReasoningModel: false,
+			totalMs: 12,
+			llmCount: domains.size,
+			fallbackCount: 0,
+		};
+	};
+
+	try {
+		await plugin.generateMap(false);
+		assert.equal(llmCalls, 1);
+		const firstMap = plugin.getMapData();
+		assert.ok(firstMap);
+		assert.equal(firstMap.points.length, 8);
+		assert.ok(firstMap.clusters.length > 0);
+		const initialDomainsByClusterId = new Map(firstMap.clusters.map((c) => [c.id, c.domain]));
+		for (const domain of initialDomainsByClusterId.values()) {
+			assert.ok(llmDomainPool.includes(domain));
+		}
+
+		const note9 = makeTFile("Notes/arch5.md", {
+			stat: { ctime: 1700000010000, mtime: 1700000011000, size: 120 },
+		});
+		files.push(note9);
+		contents.set(note9.path, "System architecture service mesh and observability");
+		llmCalls = 0;
+		readPaths.length = 0;
+		noticeMessages.length = 0;
+
+		await plugin.generateMap(false);
+		assert.equal(llmCalls, 0);
+		assert.deepEqual(readPaths, [note9.path]);
+		const incMap = plugin.getMapData();
+		assert.ok(incMap);
+		assert.equal(incMap.points.length, 9);
+		for (const cluster of incMap.clusters) {
+			assert.equal(cluster.domain, initialDomainsByClusterId.get(cluster.id));
+		}
+		assert.ok(noticeMessages.some((m) => m.includes("知识地图已增量更新") && !m.includes("复用原有山峰名称")));
+
+		llmCalls = 0;
+		await plugin.generateMap(true);
+		assert.equal(llmCalls, 1);
+
+		const savedMap = plugin.getMapData();
+		assert.ok(savedMap);
+		savedMap.clusters.forEach((c, idx) => {
+			c.domain = `领域 ${idx + 1}`;
+		});
+		await plugin.saveMapState(savedMap);
+
+		const note10 = makeTFile("Notes/know5.md", {
+			stat: { ctime: 1700000020000, mtime: 1700000021000, size: 120 },
+		});
+		files.push(note10);
+		contents.set(note10.path, "Knowledge graph embeddings and semantic clustering");
+		llmCalls = 0;
+		llmDomainPool = ["分布式架构", "语义知识图谱", "认知拓扑", "智能检索"];
+
+		await plugin.generateMap(false);
+		assert.equal(llmCalls, 1);
+		const placeholderResolvedMap = plugin.getMapData();
+		assert.ok(placeholderResolvedMap);
+		assert.equal(placeholderResolvedMap.points.length, 10);
+		for (const cluster of placeholderResolvedMap.clusters) {
+			assert.equal(/^(?:领域|Peak)\s*\d+$/i.test(cluster.domain), false);
+			assert.ok(llmDomainPool.includes(cluster.domain));
+		}
+	} finally {
+		plugin.onunload();
+	}
 });

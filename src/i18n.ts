@@ -169,6 +169,8 @@ export const STRINGS = {
 			`⚠️ 地图已生成（收录 ${count} 篇），但山峰 AI 命名失败（${reason}），当前已使用本地兜底命名。`,
 		notice_map_ok_llm_partial: (count: number, fallbackCount: number, reason: string) =>
 			`⚠️ 地图已生成（收录 ${count} 篇），有 ${fallbackCount} 座山峰回退为本地命名（${reason}）。`,
+		notice_map_ok_incremental: (count: number) =>
+			`✅ 知识地图已增量更新！共收录 ${count} 篇笔记。`,
 		notice_skipped_unreadable: (count: number) =>
 			`（已跳过 ${count} 篇不可读或已删除笔记）`,
 	},
@@ -323,6 +325,8 @@ export const STRINGS = {
 			`⚠️ Map built (${count} notes), but AI summit naming failed (${reason}); applied local fallback names.`,
 		notice_map_ok_llm_partial: (count: number, fallbackCount: number, reason: string) =>
 			`⚠️ Map built (${count} notes); ${fallbackCount} summits fell back to local names (${reason}).`,
+		notice_map_ok_incremental: (count: number) =>
+			`✅ Topography incrementally updated (${count} notes).`,
 		notice_skipped_unreadable: (count: number) =>
 			` (skipped ${count} unreadable/missing notes)`,
 	},

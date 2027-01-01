@@ -6,7 +6,7 @@ import { EmbeddingCacheManager, buildEmbeddingProfileKey, isValidEmbeddingVector
 import { VaultIndexer, NoteMetadata } from "./services/indexer";
 import { EmbeddingService } from "./services/embedding";
 import { LLMSynthesizer, ClusterSample, SynthesizeResult } from "./services/llm";
-import { SpatialComputer } from "./services/spatial";
+import { ComputeMapResult, SpatialComputer } from "./services/spatial";
 import { HtmlMapGenerator } from "./services/htmlGenerator";
 import { t, resolveLocale } from "./i18n";
 
@@ -115,6 +115,15 @@ function assignClusterNotes(clusters: PeakCluster[], points: Point2D[]): void {
 	for (const c of clusters) {
 		c.notes.sort((a, b) => Math.hypot(a.x - c.x, a.y - c.y) - Math.hypot(b.x - c.x, b.y - c.y));
 	}
+}
+
+export function hasReusableClusterNames(clusters: PeakCluster[]): boolean {
+	if (clusters.length === 0) return false;
+	return clusters.every((c) => {
+		const name = typeof c.domain === "string" ? c.domain.trim() : "";
+		if (!name) return false;
+		return !/^(?:领域|Peak)\s*\d+$/i.test(name);
+	});
 }
 
 export function serializeMapStateV2(mapData: MapData): MapStateV2 {
@@ -1188,7 +1197,7 @@ export default class KnowledgeMapPlugin extends Plugin {
 			}
 			const previousMapData = forceFullRebuild ? null : this.mapData;
 
-			let mapData: MapData;
+			let mapData: ComputeMapResult;
 			let includedCount = 0;
 			let cachedForCompute: CachedEmbedding[] | null = null;
 			const spatialController = new AbortController();
@@ -1242,6 +1251,20 @@ export default class KnowledgeMapPlugin extends Plugin {
 			}
 			mapData.links = this.extractVaultLinks(mapData.points);
 
+			const canReuseSummitNames =
+				mapData.layoutMode === "incremental" &&
+				Boolean(previousMapData && previousMapData.clusters.length > 0) &&
+				hasReusableClusterNames(mapData.clusters);
+
+			const skippedSuffix =
+				skippedUnreadableCount > 0 ? i18n.notice_skipped_unreadable(skippedUnreadableCount) : "";
+
+			if (canReuseSummitNames) {
+				await this.persistAndRenderMap(mapData, view);
+				new Notice(`${i18n.notice_map_ok_incremental(includedCount)}${skippedSuffix}`);
+				return;
+			}
+
 			const clusterSamples = await this.collectClusterSamples(
 				mapData.clusters,
 				metaByPath,
@@ -1267,8 +1290,6 @@ export default class KnowledgeMapPlugin extends Plugin {
 			// Generate standalone HTML and save state
 			await this.persistAndRenderMap(mapData, view);
 
-			const skippedSuffix =
-				skippedUnreadableCount > 0 ? i18n.notice_skipped_unreadable(skippedUnreadableCount) : "";
 			if (synthResult.source === "llm" || synthResult.failureCategory === "not-configured") {
 				new Notice(`✅ 知识地图生成成功！共收录 ${includedCount} 篇笔记。${skippedSuffix}`);
 			} else if (synthResult.source === "partial-fallback") {

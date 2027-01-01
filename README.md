@@ -75,7 +75,7 @@
 - 🏷️ **自适应山峰识别与流式 AI 领域命名**（Streaming AI Summit Naming）：
   - 采用自适应带宽核密度与局部非极大值抑制（NMS）锚定知识高地，支持 OpenAI 兼容接口、DeepSeek、本地 Ollama（`127.0.0.1`）等；
   - **流式 SSE + 双阶段看门狗**：拆解首包建连超时（15s）与流空闲超时（30s），原生兼容推理/思考模型（支持 `reasoning_content` 与 `<think>` 剥离），支持一键取消及 CORS 自动回退；
-  - **透明降级与独立刷新**：大模型失败时给出明确告警，兜底采用跨山峰 TF-IDF 本地命名；命令面板提供 `仅重新命名山峰`，无需重算 UMAP。
+  - **透明降级与独立刷新**：大模型失败时给出明确告警，兜底采用跨山峰 TF-IDF 本地命名；当笔记变动 `< 15%` 进行增量更新时，自动复用已有山峰名称并跳过大模型调用与未变动笔记的重复读取；命令面板提供 `全量重排知识地图` 与 `仅重新命名山峰`，支持手动全量重排或独立改名。
 - ⚡ **灵活的双模向量引擎**：支持 **OpenAI 兼容在线接口**（Ollama、SiliconFlow、DeepSeek、OpenAI）与 **本地离线 ONNX 模型**（如 `bge-m3`、`jina-embeddings-v2`），并支持在**章节分段聚合**与**单段截断**两种采样策略间自由切换，内置连通性与 TTFB 流式探测诊断。
 - 🌐 **双语原生支持（i18n）与独立 HTML 导出**：设置与视图支持**简体中文** / **English** 切换与自动跟随；可导出完全自包含的交互式网页（零 CDN / 零 Google Fonts），脱离 Obsidian 亦可在任意浏览器探索。
 - 🔒 **严格隐私与零外部遥测**：计算全在本地或你指定的 API 服务完成，无任何行为跟踪、遥测或第三方云端依赖。
@@ -141,10 +141,17 @@
    - **收录范围**（Included Scope）：按需配置要排除的文件夹、**采样策略**（可选 `章节分段聚合（精度优先，推荐）` 或 `单段截断（速度优先）`——前者稍慢但语义距离更精确，后者更快且请求更少，切换后自动重置缓存）以及**读取字数**（每篇笔记的结构化章节采样预算，默认 600，修改后自动重算缓存）。
    - **动态交互**（Dynamic Interaction）与**缓存数据**（Cached Data）：按需开启随选聚焦、时光演变滑块、自定义日期属性，选择向量缓存量化精度（默认 `Int8`，可选 `Float16`；旧版 `cache.json` 会自动无损迁移），或清理本地向量缓存。
 3. 点击视图中的 **生成地图** 按钮。
-4. 地图生成后即可探索地貌，常用命令面板命令：
-   - `打开地图` / `重新测绘`：打开或重新计算全库地形图。
-   - `仅重新命名山峰`：保留现有地貌与坐标，仅重新运行 AI 山峰命名并刷新视图与导出 HTML。
-   - `在知识地貌中搜索` / `切换双链网络连线`：快速聚焦语义搜索框或切换双链网络叠加显示。
+4. 地图生成后即可探索地貌，完整命令面板命令（共 7 项）：
+
+| 中文命令 | English Command | 说明 |
+| :--- | :--- | :--- |
+| `打开地图` | `Open Map` | 打开或切换至知识地貌视图。 |
+| `重新测绘` | `Remap Topography` | 日常刷新地图（也是视图右上角 🔄 按钮的默认行为）。变动比例 `< 15%` 时走增量更新，仅计算新增/修改笔记的向量与位置，直接复用现有山峰名称且不调用大语言模型；变动 `≥ 15%`、首次建图或更换向量/采样配置时自动转为全量重排并重新命名。 |
+| `全量重排知识地图` | `Rebuild & Re-layout Full Map` | 强制对全库重新运行 FastUMAP 空间布局、重新识别山峰并调用大语言模型起名（未改动笔记仍复用本地向量缓存）。 |
+| `仅重新命名山峰` | `Rename Summits Only` | 保持现有地形与笔记坐标不变，仅重新运行 AI 山峰命名并刷新视图。 |
+| `定位笔记` | `Locate Note` | 在知识地貌图中定位并聚焦当前打开的 Markdown 笔记。 |
+| `在知识地貌中搜索` | `Search in Knowledge Topography` | 打开地图并直接聚焦左上角语义搜索框。 |
+| `切换双链网络连线` | `Toggle Wikilinks Network` | 在已打开的地图视图中一键显示或隐藏笔记间的双链连线。 |
 
 ### ⚙️ 环境要求
 
@@ -201,7 +208,7 @@
 - ⏳ **Chronological Evolution Timeline**: Collapsible top-center capsule to scrub through dates or play an orogeny time-lapse synchronizing notes, contours/3D surface, and wikilinks (`80×80` incremental KDE `< 1 ms/frame`, optional YAML date field).
 - 🕸️ **Synchronized Wikilinks Overlay**: Intersects dynamically with both the **bottom folder filter bar** (click to toggle, double-click to isolate) and the **timeline slider**.
 - 🎨 **Custom Frosted-Glass Theme Dropdown** (7 Themes): 3-band palette swatches, active checkmark, keyboard support (`↑` / `↓` / `Home` / `End` / `Enter` / `Esc`), and persistent selection across: **Shanshui**, **Blueprint**, **Stellar**, **Swiss Minimal**, **Matcha & Bamboo**, **Da Vinci**, and **Contemporary**.
-- 🏷️ **Streaming AI Summit Naming**: NMS peak detection + OpenAI-compatible LLM naming (including DeepSeek & local Ollama) with SSE streaming, dual-stage watchdog (15s TTFB / 30s idle), reasoning-model `<think>` stripping, explicit error notices, cross-cluster TF-IDF fallback, and `Rename Summits Only` command.
+- 🏷️ **Streaming AI Summit Naming**: NMS peak detection + OpenAI-compatible LLM naming (including DeepSeek & local Ollama) with SSE streaming, dual-stage watchdog (15s TTFB / 30s idle), reasoning-model `<think>` stripping, explicit error notices, and cross-cluster TF-IDF fallback. Incremental updates (`< 15%` changed notes) automatically reuse existing summit names without calling the LLM or re-reading unchanged notes, while `Rebuild & Re-layout Full Map` and `Rename Summits Only` remain available in the Command Palette.
 - ⚡ **Dual Embedding Engines**: Supports **OpenAI-compatible APIs** and **offline local ONNX models** (`bge-m3`, `jina-embeddings-v2`) with selectable **Section Pooling** or **Head Truncation** sampling strategies, plus built-in connectivity & TTFB diagnostics.
 - 🌐 **Native Bilingual UI (i18n) & Standalone HTML Export**: Full **English** and **Simplified Chinese** support, plus self-contained interactive HTML export (zero CDN / zero Google Fonts).
 - 🔒 **Zero Telemetry & Strict Privacy**: All processing runs locally or against your configured endpoint only.
@@ -266,10 +273,17 @@
    - **Included Scope**: Customize folders to exclude, **Sampling Strategy** (`Section Pooling (Accuracy First, Recommended)` or `Head Truncation (Speed First)` — head truncation is faster with fewer requests, while section pooling is slightly slower with higher semantic precision; switching resets cache), and **Sample Length** (structured section sampling budget per note, default: 600; changing resets cache).
    - **Dynamic Interaction** & **Cached Data**: Toggle focus-on-note, timeline slider, custom frontmatter date property, choose vector cache precision (`Int8` default or `Float16`; legacy `cache.json` migrates automatically), or clear cached embeddings.
 3. Click **Generate Map** in the view panel.
-4. Explore your knowledge landscape! Useful Command Palette commands:
-   - `Open Map` / `Remap Topography`: Open or rebuild the full vault topography.
-   - `Rename Summits Only`: Re-run AI summit naming directly on the existing layout and refresh both the view and exported HTML.
-   - `Search in Knowledge Topography` / `Toggle Wikilinks Network`: Jump straight to semantic search or toggle wikilink connections.
+4. Explore your knowledge landscape! Complete Command Palette commands (7 total):
+
+| English Command | 中文命令 | Description |
+| :--- | :--- | :--- |
+| `Open Map` | `打开地图` | Open or switch to the Knowledge Topography view. |
+| `Remap Topography` | `重新测绘` | Default daily refresh (also triggered by the view's top-right 🔄 button). When `< 15%` of notes changed, runs incremental projection and reuses existing summit names with zero LLM calls; automatically runs full re-layout & naming when changes are `>= 15%`, on first build, or after embedding/sampling profile changes. |
+| `Rebuild & Re-layout Full Map` | `全量重排知识地图` | Forces a full FastUMAP re-layout, peak re-detection, and LLM summit naming across the vault (unchanged note vectors are still reused from cache). |
+| `Rename Summits Only` | `仅重新命名山峰` | Keeps the current terrain and coordinates, and only re-runs AI summit naming. |
+| `Locate Note` | `定位笔记` | Opens the map and focuses the currently active Markdown note. |
+| `Search in Knowledge Topography` | `在知识地貌中搜索` | Opens the map and focuses the semantic search box. |
+| `Toggle Wikilinks Network` | `切换双链网络连线` | Toggles the wikilink network overlay in the active map view. |
 
 ### ⚙️ Requirements & Compatibility
 
