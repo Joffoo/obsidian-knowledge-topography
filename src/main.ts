@@ -1,4 +1,4 @@
-import { Plugin, Notice, TFile, arrayBufferToBase64, base64ToArrayBuffer } from "obsidian";
+import { Plugin, Notice, TFile, WorkspaceLeaf, arrayBufferToBase64, base64ToArrayBuffer } from "obsidian";
 import { CachedEmbedding, DEFAULT_SETTINGS, KnowledgeMapSettings, MapData, MapStateV2, MapStateV2Cluster, MapStateV2NameEntry, PeakCluster, Point2D, SemanticSearchResultItem, VaultLinkItem } from "./types";
 import { KnowledgeMapSettingTab } from "./settings";
 import { KnowledgeMapView, KNOWLEDGE_MAP_VIEW_TYPE } from "./views/KnowledgeMapView";
@@ -455,6 +455,7 @@ export default class KnowledgeMapPlugin extends Plugin {
 	private spatialAbortController: AbortController | null = null;
 	private statusBarItem: HTMLElement | null = null;
 	private stateFilePath: string;
+	private lastTrackedNotePath: string | null = null;
 
 	async onload(): Promise<void> {
 		await this.loadSettings();
@@ -516,6 +517,9 @@ export default class KnowledgeMapPlugin extends Plugin {
 					await this.activateView();
 					const view = this.getActiveView();
 					if (view) {
+						if (activeFile.extension === "md") {
+							this.lastTrackedNotePath = activeFile.path;
+						}
 						view.locateNote(activeFile.path);
 					}
 				})();
@@ -556,17 +560,31 @@ export default class KnowledgeMapPlugin extends Plugin {
 			},
 		});
 
+		const syncInitialActiveFile = () => {
+			if (this.lastTrackedNotePath !== null) return;
+			const initialFile = this.app.workspace.getActiveFile();
+			if (initialFile && initialFile.extension === "md") {
+				this.lastTrackedNotePath = initialFile.path;
+			}
+		};
+		if (this.app.workspace.layoutReady === false && typeof this.app.workspace.onLayoutReady === "function") {
+			this.app.workspace.onLayoutReady(syncInitialActiveFile);
+		} else {
+			syncInitialActiveFile();
+		}
+
 		// 5. Register Active Leaf Change for Auto-Locating (Radar Probe)
 		this.registerEvent(
 			this.app.workspace.on("active-leaf-change", (leaf) => {
-				if (!this.settings.autoLocateActiveNote) return;
-				const activeFile = this.app.workspace.getActiveFile();
-				if (!activeFile || activeFile.extension !== "md") return;
-
-				const view = this.getActiveView();
-				if (view) {
-					view.locateNote(activeFile.path);
+				const file = this.getMarkdownFileFromLeaf(leaf);
+				if (file) {
+					this.handleAutoLocateFile(file);
 				}
+			})
+		);
+		this.registerEvent(
+			this.app.workspace.on("file-open", (file) => {
+				this.handleAutoLocateFile(file);
 			})
 		);
 
@@ -574,7 +592,34 @@ export default class KnowledgeMapPlugin extends Plugin {
 		this.addSettingTab(new KnowledgeMapSettingTab(this.app, this));
 	}
 
+	private getMarkdownFileFromLeaf(leaf: WorkspaceLeaf | null): TFile | null {
+		const viewFile = (leaf?.view as { file?: unknown } | undefined)?.file;
+		if (viewFile instanceof TFile && viewFile.extension === "md") {
+			return viewFile;
+		}
+		return null;
+	}
+
+	private handleAutoLocateFile(file: TFile | null): void {
+		if (!file) {
+			if (!this.app.workspace.getActiveFile()) {
+				this.lastTrackedNotePath = null;
+			}
+			return;
+		}
+		if (file.extension !== "md") return;
+		if (file.path === this.lastTrackedNotePath) return;
+		this.lastTrackedNotePath = file.path;
+		if (!this.settings.autoLocateActiveNote) return;
+
+		const view = this.getActiveView();
+		if (view) {
+			view.locateNote(file.path);
+		}
+	}
+
 	onunload(): void {
+		this.lastTrackedNotePath = null;
 		this.cancelIdleRelease();
 		this.spatialAbortController?.abort();
 		this.spatialAbortController = null;

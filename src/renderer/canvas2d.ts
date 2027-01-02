@@ -1,6 +1,6 @@
 import { createDomEl } from "./dom";
 import { renderHillshadePixels } from "./hillshade";
-import { ContourSegments, extractContours } from "./marchingSquares";
+import { ContourPath, ContourPaths, extractContours } from "./marchingSquares";
 import { SpatialGrid } from "./spatialGrid";
 import {
 	ProjectedPoint,
@@ -128,8 +128,8 @@ export class Canvas2DRenderer {
 	private viewH = 1;
 	private dpr = 1;
 
-	private contours: ContourSegments = { minor: new Float32Array(0), major: new Float32Array(0) };
-	private contourCache = new Map<string, ContourSegments>();
+	private contours: ContourPaths = { minor: [], major: [] };
+	private contourCache = new Map<string, ContourPaths>();
 	private contourGridId = 0;
 	private initialGridRef: ArrayLike<number>[];
 	private hillshadeDirty = true;
@@ -528,38 +528,59 @@ export class Canvas2DRenderer {
 		this.contours = computed;
 	}
 
-	private strokeSegments(
+	private strokeContours(
 		ctx: CanvasRenderingContext2D,
-		segments: Float32Array,
+		paths: ContourPath[],
 		color: string,
 		lineWidth: number
 	): void {
-		if (segments.length === 0) return;
+		if (paths.length === 0) return;
 		const w = this.viewW;
 		const h = this.viewH;
 		const x0 = this.xRange[0];
+		const x1 = this.xRange[1];
+		const y0 = this.yRange[0];
 		const y1 = this.yRange[1];
-		const sxScale = w / (this.xRange[1] - x0 || 1);
-		const syScale = h / (y1 - this.yRange[0] || 1);
-		const pad = 4;
+		const sxScale = w / (x1 - x0 || 1);
+		const syScale = h / (y1 - y0 || 1);
+		const padDataX = 4 / Math.abs(sxScale);
+		const padDataY = 4 / Math.abs(syScale);
+		const visMinX = Math.min(x0, x1) - padDataX;
+		const visMaxX = Math.max(x0, x1) + padDataX;
+		const visMinY = Math.min(y0, y1) - padDataY;
+		const visMaxY = Math.max(y0, y1) + padDataY;
 
 		ctx.beginPath();
-		for (let i = 0; i < segments.length; i += 4) {
-			const px0 = (segments[i] - x0) * sxScale;
-			const py0 = (y1 - segments[i + 1]) * syScale;
-			const px1 = (segments[i + 2] - x0) * sxScale;
-			const py1 = (y1 - segments[i + 3]) * syScale;
+		let drewAny = false;
+		for (let p = 0; p < paths.length; p++) {
+			const path = paths[p];
 			if (
-				(px0 < -pad && px1 < -pad) ||
-				(px0 > w + pad && px1 > w + pad) ||
-				(py0 < -pad && py1 < -pad) ||
-				(py0 > h + pad && py1 > h + pad)
+				path.maxX < visMinX ||
+				path.minX > visMaxX ||
+				path.maxY < visMinY ||
+				path.minY > visMaxY
 			) {
 				continue;
 			}
-			ctx.moveTo(px0, py0);
-			ctx.lineTo(px1, py1);
+			const c = path.curves;
+			if (c.length < 8) continue;
+			ctx.moveTo((c[0] - x0) * sxScale, (y1 - c[1]) * syScale);
+			for (let i = 2; i < c.length; i += 6) {
+				ctx.bezierCurveTo(
+					(c[i] - x0) * sxScale,
+					(y1 - c[i + 1]) * syScale,
+					(c[i + 2] - x0) * sxScale,
+					(y1 - c[i + 3]) * syScale,
+					(c[i + 4] - x0) * sxScale,
+					(y1 - c[i + 5]) * syScale
+				);
+			}
+			if (path.closed) {
+				ctx.closePath();
+			}
+			drewAny = true;
 		}
+		if (!drewAny) return;
 		ctx.strokeStyle = color;
 		ctx.lineWidth = lineWidth;
 		ctx.lineCap = "round";
@@ -594,8 +615,8 @@ export class Canvas2DRenderer {
 			this.theme.contour_line_rgb,
 			this.theme.major_contour_alpha || 0.38
 		);
-		this.strokeSegments(ctx, this.contours.minor, minorColor, this.theme.minor_contour_width || 0.42);
-		this.strokeSegments(ctx, this.contours.major, majorColor, this.theme.major_contour_width || 0.95);
+		this.strokeContours(ctx, this.contours.minor, minorColor, this.theme.minor_contour_width || 0.42);
+		this.strokeContours(ctx, this.contours.major, majorColor, this.theme.major_contour_width || 0.95);
 	}
 
 	private getVisibleEdges(): DeduplicatedEdge[] {
@@ -1022,7 +1043,7 @@ export class IncrementalKdeGrid {
 		const sigmaKey = Math.round(sigmaPx * 200);
 		if (sigmaKey === this.cachedSigmaKey) return;
 		this.cachedSigmaKey = sigmaKey;
-		const radius = Math.max(1, Math.ceil(sigmaPx * 2.5));
+		const radius = Math.max(1, Math.ceil(sigmaPx * 3.5));
 		this.cachedRadius = radius;
 		const kernel = new Float32Array(radius * 2 + 1);
 		const invTwoSigmaSq = 1 / (2 * sigmaPx * sigmaPx);
